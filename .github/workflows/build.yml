@@ -1,0 +1,80 @@
+name: Build and Release Aprax Code
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build APK and publish latest release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/ApraxCode.apk
+          ls -lh dist/ApraxCode.apk
+
+      - name: Upload APK as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ApraxCode-apk
+          path: dist/ApraxCode.apk
+          if-no-files-found: error
+
+      - name: Publish latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Aprax Code v1.0.${{ github.run_number }}
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ## Aprax Code
+
+            A native Android code editor (Kotlin + Jetpack Compose) by **Aprax**.
+
+            Pick any folder on your phone, edit code inside it, and use your
+            own custom OpenAI-compatible AI provider to explain, fix and
+            generate code.
+
+            ### Install
+            Download **ApraxCode.apk** below and install it on your phone.
+            Works on Android 7.0 (API 24) and newer, on 32-bit and 64-bit
+            ARM and x86 devices. You may need to allow installation from
+            your browser/files app the first time.
+
+            ### Set up your AI provider
+            Open the app -> Settings, then enter your provider base URL
+            (for example `https://api.openai.com/v1`), your API key and a
+            model name. Tap **Fetch models** or **Test connection** to verify.
+          files: dist/ApraxCode.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
