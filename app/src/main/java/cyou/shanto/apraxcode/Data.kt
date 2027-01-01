@@ -187,9 +187,23 @@ fun languageOf(name: String): String = when (name.substringAfterLast('.', "").lo
  *  is an ARGB value, 0 = use the preset accent. */
 data class AppearanceSettings(
     val mode: String = "dark",
-    val preset: String = "midnight",
-    val customColor: Long = 0L
+    val preset: String = "tokyo-night",
+    val customColor: Long = 0L,
+    val showThinking: Boolean = true
 )
+
+/** Maps pre-1.3 preset ids to the nearest redesigned theme. */
+fun migratePresetId(id: String): String = when (id) {
+    "midnight" -> "tokyo-night"
+    "violet" -> "dracula"
+    "ocean" -> "nord"
+    "forest" -> "gruvbox"
+    "sunset" -> "gruvbox"
+    "rose" -> "catppuccin"
+    "tokyo-night", "dracula", "nord", "catppuccin",
+    "one-dark", "gruvbox", "solarized", "github" -> id
+    else -> "tokyo-night"
+}
 
 data class AiSettings(
     val baseUrl: String = "https://api.openai.com/v1",
@@ -219,8 +233,10 @@ class SettingsStore(context: Context) {
 
     fun loadAppearance(): AppearanceSettings = AppearanceSettings(
         mode = prefs.getString("theme_mode", "dark") ?: "dark",
-        preset = prefs.getString("theme_preset", "midnight") ?: "midnight",
-        customColor = prefs.getLong("theme_custom_color", 0L)
+        preset = migratePresetId(
+            prefs.getString("theme_preset", "tokyo-night") ?: "tokyo-night"),
+        customColor = prefs.getLong("theme_custom_color", 0L),
+        showThinking = prefs.getBoolean("show_thinking", true)
     )
 
     fun saveAppearance(a: AppearanceSettings) {
@@ -228,6 +244,7 @@ class SettingsStore(context: Context) {
             .putString("theme_mode", a.mode)
             .putString("theme_preset", a.preset)
             .putLong("theme_custom_color", a.customColor)
+            .putBoolean("show_thinking", a.showThinking)
             .apply()
     }
 
@@ -309,6 +326,81 @@ class AiStreamCall {
  *  safely retry with the plain non-streaming request. */
 class StreamUnavailableException(message: String) : Exception(message)
 
+/** Assistant reply split into visible answer + model reasoning (thinking). */
+data class AiReply(val text: String, val reasoning: String = "")
+
+/**
+ * Splits inline <think>...</think> / <thinking>...</thinking> blocks out of
+ * a streamed content channel. Tags split across delta chunks are held back
+ * until they complete, and an unclosed think block at end-of-stream is
+ * flushed as reasoning.
+ */
+class ThinkTagSplitter {
+    private var inThink = false
+    private val buffer = StringBuilder()
+
+    fun feed(
+        chunk: String,
+        onAnswer: (String) -> Unit,
+        onReasoning: (String) -> Unit
+    ) {
+        if (chunk.isEmpty()) return
+        buffer.append(chunk)
+        process(final = false, onAnswer, onReasoning)
+    }
+
+    fun finish(onAnswer: (String) -> Unit, onReasoning: (String) -> Unit) {
+        process(final = true, onAnswer, onReasoning)
+    }
+
+    private fun emit(text: String, onAnswer: (String) -> Unit,
+                     onReasoning: (String) -> Unit) {
+        if (text.isEmpty()) return
+        if (inThink) onReasoning(text) else onAnswer(text)
+    }
+
+    private fun process(final: Boolean, onAnswer: (String) -> Unit,
+                        onReasoning: (String) -> Unit) {
+        while (buffer.isNotEmpty()) {
+            val text = buffer.toString()
+            val lower = text.lowercase()
+            val tags = if (inThink) listOf("</think>", "</thinking>")
+                       else listOf("<think>", "<thinking>")
+            var tagIndex = -1
+            var tagLength = 0
+            for (tag in tags) {
+                val idx = lower.indexOf(tag)
+                if (idx >= 0 && (tagIndex < 0 || idx < tagIndex)) {
+                    tagIndex = idx
+                    tagLength = tag.length
+                }
+            }
+            if (tagIndex >= 0) {
+                emit(text.substring(0, tagIndex), onAnswer, onReasoning)
+                buffer.delete(0, tagIndex + tagLength)
+                inThink = !inThink
+                continue
+            }
+            if (final) {
+                emit(text, onAnswer, onReasoning)
+                buffer.setLength(0)
+                return
+            }
+            // Hold back a suffix that could be the start of a split tag.
+            var hold = 0
+            val maxHold = minOf(text.length, 11)
+            for (len in maxHold downTo 1) {
+                val suffix = lower.substring(text.length - len)
+                if (tags.any { it.startsWith(suffix) }) { hold = len; break }
+            }
+            if (hold >= text.length) return
+            emit(text.substring(0, text.length - hold), onAnswer, onReasoning)
+            buffer.delete(0, text.length - hold)
+            return
+        }
+    }
+}
+
 object AiClient {
 
     /**
@@ -327,6 +419,30 @@ object AiClient {
         val path = afterScheme.substringAfter('/', "")
         if (path.isEmpty()) u = "$u/v1"
         return u
+    }
+
+    /** First non-blank string among reasoning fields of a delta/message. */
+    private fun reasoningOf(obj: JSONObject?): String {
+        if (obj == null) return ""
+        for (key in listOf("reasoning_content", "reasoning", "thinking")) {
+            val v = obj.opt(key) as? String
+            if (!v.isNullOrEmpty()) return v
+        }
+        return ""
+    }
+
+    /** Splits a complete (non-streamed) reply into answer + reasoning. */
+    private fun splitReply(content: String, fieldReasoning: String): AiReply {
+        val answer = StringBuilder()
+        val reasoning = StringBuilder(fieldReasoning)
+        val splitter = ThinkTagSplitter()
+        splitter.feed(content,
+            onAnswer = { answer.append(it) },
+            onReasoning = { reasoning.append(it) })
+        splitter.finish(
+            onAnswer = { answer.append(it) },
+            onReasoning = { reasoning.append(it) })
+        return AiReply(answer.toString(), reasoning.toString())
     }
 
     private fun open(url: String, settings: AiSettings, method: String): HttpURLConnection {
@@ -385,9 +501,9 @@ object AiClient {
         }
     }
 
-    /** POST {base}/chat/completions (non-streaming). Returns assistant text. */
+    /** POST {base}/chat/completions (non-streaming). Returns answer + reasoning. */
     fun chat(settings: AiSettings, system: String, user: String,
-             call: AiStreamCall? = null): String {
+             call: AiStreamCall? = null): AiReply {
         val base = normalizeBase(settings.baseUrl)
         if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
         if (settings.model.isBlank()) throw IllegalStateException(
@@ -410,16 +526,17 @@ object AiClient {
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             val (code, body) = readBody(conn)
             if (code !in 200..299) throw IllegalStateException(errorMessage(code, body))
-            val choices = JSONObject(body).optJSONArray("choices")
-            val content = choices?.optJSONObject(0)
-                ?.optJSONObject("message")?.optString("content")
-            if (content.isNullOrBlank()) {
+            val message = JSONObject(body).optJSONArray("choices")
+                ?.optJSONObject(0)?.optJSONObject("message")
+            val content = message?.opt("content") as? String ?: ""
+            val reply = splitReply(content, reasoningOf(message))
+            if (reply.text.isBlank() && reply.reasoning.isBlank()) {
                 throw IllegalStateException(
                     "The provider replied, but no message content was found. " +
                     "Is this an OpenAI-compatible chat endpoint?"
                 )
             }
-            return content
+            return reply
         } finally {
             if (call?.connection === conn) call.connection = null
             conn.disconnect()
@@ -444,8 +561,9 @@ object AiClient {
         call: AiStreamCall,
         onConnected: () -> Unit = {},
         onFirstToken: () -> Unit = {},
+        onReasoning: (String) -> Unit = {},
         onDelta: (String) -> Unit
-    ): String {
+    ): AiReply {
         val base = normalizeBase(settings.baseUrl)
         if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
         if (settings.model.isBlank()) throw IllegalStateException(
@@ -463,7 +581,23 @@ object AiClient {
         val conn = open("$base/chat/completions", settings, "POST")
         call.connection = conn
         val full = StringBuilder()
+        val reasoning = StringBuilder()
+        val splitter = ThinkTagSplitter()
         var firstTokenSeen = false
+        fun emitAnswer(delta: String) {
+            if (delta.isEmpty()) return
+            if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken() }
+            full.append(delta)
+            onDelta(delta)
+        }
+        fun emitReasoning(delta: String) {
+            if (delta.isEmpty()) return
+            reasoning.append(delta)
+            onReasoning(delta)
+        }
+        fun feedContent(delta: String) {
+            splitter.feed(delta, ::emitAnswer, ::emitReasoning)
+        }
         try {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -494,40 +628,48 @@ object AiClient {
                     // re-reading from the buffered text.
                     for (line in body.lineSequence()) {
                         val delta = parseSseLine(line) ?: continue
-                        if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken() }
-                        full.append(delta); onDelta(delta)
+                        emitReasoning(delta.reasoning)
+                        feedContent(delta.content)
                     }
+                    splitter.finish(::emitAnswer, ::emitReasoning)
                 } else {
-                    val choices = JSONObject(body).optJSONArray("choices")
-                    val content = choices?.optJSONObject(0)
-                        ?.optJSONObject("message")?.optString("content")
-                    if (content.isNullOrBlank()) {
+                    val message = JSONObject(body).optJSONArray("choices")
+                        ?.optJSONObject(0)?.optJSONObject("message")
+                    val content = message?.opt("content") as? String ?: ""
+                    val reply = splitReply(content, reasoningOf(message))
+                    if (reply.text.isBlank() && reply.reasoning.isBlank()) {
                         throw StreamUnavailableException(
                             "The provider replied without message content."
                         )
                     }
-                    onFirstToken()
-                    full.append(content); onDelta(content)
+                    emitReasoning(reply.reasoning)
+                    emitAnswer(reply.text)
                 }
-                return full.toString()
+                if (full.isEmpty()) {
+                    throw StreamUnavailableException(
+                        "The provider sent thinking but no answer text."
+                    )
+                }
+                return AiReply(full.toString(), reasoning.toString())
             }
             reader.use { r ->
                 while (true) {
                     if (call.cancelled) throw InterruptedException("Cancelled")
                     val line = r.readLine() ?: break
                     val delta = parseSseLine(line) ?: continue
-                    if (delta.isEmpty()) continue
-                    if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken() }
-                    full.append(delta)
-                    onDelta(delta)
+                    emitReasoning(delta.reasoning)
+                    feedContent(delta.content)
                 }
             }
+            splitter.finish(::emitAnswer, ::emitReasoning)
             if (full.isEmpty()) {
                 throw StreamUnavailableException(
-                    "The provider opened a stream but sent no text."
+                    if (reasoning.isEmpty())
+                        "The provider opened a stream but sent no text."
+                    else "The provider sent thinking but no answer text."
                 )
             }
-            return full.toString()
+            return AiReply(full.toString(), reasoning.toString())
         } catch (e: StreamUnavailableException) {
             throw e
         } catch (e: IllegalStateException) {
@@ -547,8 +689,10 @@ object AiClient {
         }
     }
 
-    /** One SSE line -> content delta, or null for keep-alives/[DONE]/junk. */
-    private fun parseSseLine(line: String): String? {
+    private data class SseDelta(val content: String, val reasoning: String)
+
+    /** One SSE line -> content/reasoning delta, or null for keep-alives. */
+    private fun parseSseLine(line: String): SseDelta? {
         val trimmed = line.trim()
         if (!trimmed.startsWith("data:")) return null
         val data = trimmed.removePrefix("data:").trim()
@@ -558,11 +702,16 @@ object AiClient {
                 ?: return null
             val delta = choice.optJSONObject("delta")
             // opt() + type check: optString would turn JSON null into "null".
-            val content = delta?.opt("content") as? String
-            if (!content.isNullOrEmpty()) return content
-            // Some providers send the full message in the final chunk.
-            val message = choice.optJSONObject("message")?.opt("content") as? String
-            if (!message.isNullOrEmpty()) message else null
+            var content = delta?.opt("content") as? String ?: ""
+            var reasoning = reasoningOf(delta)
+            if (content.isEmpty() && reasoning.isEmpty()) {
+                // Some providers send the full message in the final chunk.
+                val message = choice.optJSONObject("message")
+                content = message?.opt("content") as? String ?: ""
+                reasoning = reasoningOf(message)
+            }
+            if (content.isEmpty() && reasoning.isEmpty()) null
+            else SseDelta(content, reasoning)
         } catch (e: Exception) {
             null
         }

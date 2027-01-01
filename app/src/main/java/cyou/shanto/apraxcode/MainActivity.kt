@@ -3,7 +3,12 @@ package cyou.shanto.apraxcode
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.Settings as AndroidSettings
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -80,7 +86,10 @@ import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
@@ -126,6 +135,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -144,6 +155,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -174,24 +190,78 @@ import kotlinx.coroutines.withContext
 // (Bg, Surface1, Teal, ...) are getters over a snapshot state, so changing
 // mode / preset / custom accent recomposes the whole UI instantly.
 
-data class ThemePreset(
-    val id: String, val name: String,
+/** Full color set for one mode of a theme (not just an accent tint). */
+data class ThemeColors(
+    val bg: Color, val surface1: Color, val surface2: Color, val border: Color,
+    val text: Color, val muted: Color,
     val accent: Color, val accent2: Color, val accent3: Color
 )
 
+data class ThemePreset(
+    val id: String, val name: String,
+    val darkColors: ThemeColors, val lightColors: ThemeColors
+) {
+    fun colors(dark: Boolean): ThemeColors = if (dark) darkColors else lightColors
+}
+
+// Developer-loved palettes, each with hand-tuned dark AND light variants.
 val ThemePresets = listOf(
-    ThemePreset("midnight", "Midnight Teal",
-        Color(0xFF2DD4BF), Color(0xFF38BDF8), Color(0xFF8B5CF6)),
-    ThemePreset("violet", "Violet Dream",
-        Color(0xFFA78BFA), Color(0xFF8B5CF6), Color(0xFFEC4899)),
-    ThemePreset("ocean", "Ocean Blue",
-        Color(0xFF38BDF8), Color(0xFF2563EB), Color(0xFF06B6D4)),
-    ThemePreset("forest", "Forest Green",
-        Color(0xFF34D399), Color(0xFF22C55E), Color(0xFF84CC16)),
-    ThemePreset("sunset", "Sunset",
-        Color(0xFFFB923C), Color(0xFFF43F5E), Color(0xFFA855F7)),
-    ThemePreset("rose", "Rose",
-        Color(0xFFFB7185), Color(0xFFEC4899), Color(0xFF8B5CF6))
+    ThemePreset("tokyo-night", "Tokyo Night",
+        ThemeColors(Color(0xFF1A1B26), Color(0xFF1F2335), Color(0xFF24283B),
+            Color(0xFF333A54), Color(0xFFC0CAF5), Color(0xFF8B93B8),
+            Color(0xFF7AA2F7), Color(0xFF7DCFFF), Color(0xFFBB9AF7)),
+        ThemeColors(Color(0xFFE1E2E7), Color(0xFFE9EAF0), Color(0xFFD6DAE5),
+            Color(0xFFB9C1DC), Color(0xFF343B58), Color(0xFF5A6690),
+            Color(0xFF2E7DE9), Color(0xFF007197), Color(0xFF9854F1))),
+    ThemePreset("dracula", "Dracula",
+        ThemeColors(Color(0xFF282A36), Color(0xFF2E303E), Color(0xFF343746),
+            Color(0xFF44475A), Color(0xFFF8F8F2), Color(0xFFA9B1D6),
+            Color(0xFFBD93F9), Color(0xFFFF79C6), Color(0xFF8BE9FD)),
+        ThemeColors(Color(0xFFF5F1EA), Color(0xFFFFFFFF), Color(0xFFEDE6DA),
+            Color(0xFFD8CFBE), Color(0xFF1F1F1F), Color(0xFF6C664B),
+            Color(0xFF644AC9), Color(0xFFA3144D), Color(0xFF036A96))),
+    ThemePreset("nord", "Nord",
+        ThemeColors(Color(0xFF2E3440), Color(0xFF333B4A), Color(0xFF3B4252),
+            Color(0xFF4C566A), Color(0xFFECEFF4), Color(0xFFA7B0C2),
+            Color(0xFF88C0D0), Color(0xFF81A1C1), Color(0xFFB48EAD)),
+        ThemeColors(Color(0xFFECEFF4), Color(0xFFF7F9FC), Color(0xFFE5E9F0),
+            Color(0xFFC9D2E0), Color(0xFF2E3440), Color(0xFF55627A),
+            Color(0xFF5E81AC), Color(0xFF4C7A96), Color(0xFF8F6B9E))),
+    ThemePreset("catppuccin", "Catppuccin",
+        ThemeColors(Color(0xFF1E1E2E), Color(0xFF26263A), Color(0xFF313244),
+            Color(0xFF45475A), Color(0xFFCDD6F4), Color(0xFFA6ADC8),
+            Color(0xFFCBA6F7), Color(0xFF89B4FA), Color(0xFF94E2D5)),
+        ThemeColors(Color(0xFFEFF1F5), Color(0xFFF9FAFC), Color(0xFFE6E9EF),
+            Color(0xFFCCD0DA), Color(0xFF4C4F69), Color(0xFF62667C),
+            Color(0xFF8839EF), Color(0xFF1E66F5), Color(0xFF179299))),
+    ThemePreset("one-dark", "One Dark",
+        ThemeColors(Color(0xFF282C34), Color(0xFF2F343F), Color(0xFF353B45),
+            Color(0xFF454C59), Color(0xFFD7DAE0), Color(0xFF9DA5B4),
+            Color(0xFF61AFEF), Color(0xFFC678DD), Color(0xFF98C379)),
+        ThemeColors(Color(0xFFFAFAFA), Color(0xFFFFFFFF), Color(0xFFF0F0F1),
+            Color(0xFFD8D8DA), Color(0xFF383A42), Color(0xFF5F626C),
+            Color(0xFF4078F2), Color(0xFFA626A4), Color(0xFF50A14F))),
+    ThemePreset("gruvbox", "Gruvbox",
+        ThemeColors(Color(0xFF282828), Color(0xFF32302F), Color(0xFF3C3836),
+            Color(0xFF504945), Color(0xFFEBDBB2), Color(0xFFBDAE93),
+            Color(0xFFFABD2F), Color(0xFFFE8019), Color(0xFF8EC07C)),
+        ThemeColors(Color(0xFFFBF1C7), Color(0xFFF7EBC0), Color(0xFFEBDBB2),
+            Color(0xFFD5C4A1), Color(0xFF3C3836), Color(0xFF665C54),
+            Color(0xFF9A6206), Color(0xFFAF3A03), Color(0xFF427B58))),
+    ThemePreset("solarized", "Solarized",
+        ThemeColors(Color(0xFF002B36), Color(0xFF073642), Color(0xFF0B4353),
+            Color(0xFF1A5568), Color(0xFFEEE8D5), Color(0xFF93A1A1),
+            Color(0xFF268BD2), Color(0xFF2AA198), Color(0xFF7C83D6)),
+        ThemeColors(Color(0xFFFDF6E3), Color(0xFFFFFDF5), Color(0xFFEEE8D5),
+            Color(0xFFDDD6C1), Color(0xFF073642), Color(0xFF4E646D),
+            Color(0xFF1A6FA8), Color(0xFF1E7A6E), Color(0xFF5B62B8))),
+    ThemePreset("github", "GitHub",
+        ThemeColors(Color(0xFF0D1117), Color(0xFF161B22), Color(0xFF1C2128),
+            Color(0xFF30363D), Color(0xFFE6EDF3), Color(0xFF9AA7B4),
+            Color(0xFF2F81F7), Color(0xFFA371F7), Color(0xFF3FB950)),
+        ThemeColors(Color(0xFFF6F8FA), Color(0xFFFFFFFF), Color(0xFFEEF1F4),
+            Color(0xFFD0D7DE), Color(0xFF1F2328), Color(0xFF59636E),
+            Color(0xFF0969DA), Color(0xFF8250DF), Color(0xFF1A7F37)))
 )
 
 data class AppPalette(
@@ -215,56 +285,43 @@ fun buildPalette(appearance: AppearanceSettings, systemDark: Boolean): AppPalett
         "system" -> systemDark
         else -> true
     }
-    val preset = ThemePresets.firstOrNull { it.id == appearance.preset }
-        ?: ThemePresets[0]
-    var a1 = preset.accent
-    var a2 = preset.accent2
-    var a3 = preset.accent3
+    val preset = ThemePresets.firstOrNull {
+        it.id == migratePresetId(appearance.preset)
+    } ?: ThemePresets[0]
+    val c = preset.colors(dark)
+    var a1 = c.accent
+    var a2 = c.accent2
+    var a3 = c.accent3
     if (appearance.customColor != 0L) {
+        // Custom accent overrides only the accent trio; preset surfaces stay.
         val custom = Color(appearance.customColor.toInt())
         a1 = custom
         a2 = mix(custom, Color(0xFF38BDF8), 0.45f)
         a3 = mix(custom, Color(0xFF8B5CF6), 0.45f)
+        if (!dark) {
+            // Accents double as text/icon colors on light backgrounds.
+            a1 = mix(a1, Color.Black, 0.20f)
+            a2 = mix(a2, Color.Black, 0.18f)
+            a3 = mix(a3, Color.Black, 0.15f)
+        }
     }
-    // Accents double as text/icon colors, so darken them a touch on light bg.
-    val accent = if (dark) a1 else mix(a1, Color.Black, 0.22f)
-    val accent2 = if (dark) a2 else mix(a2, Color.Black, 0.18f)
-    val accent3 = if (dark) a3 else mix(a3, Color.Black, 0.15f)
-    return if (dark) AppPalette(
-        dark = true,
-        bg = mix(Color(0xFF070B12), a1, 0.05f),
-        surface1 = mix(Color(0xFF0E1622), a1, 0.06f),
-        surface2 = mix(Color(0xFF162233), a1, 0.09f),
-        border = mix(Color(0xFF22314A), a1, 0.18f),
-        accent = accent, accent2 = accent2, accent3 = accent3,
-        muted = Color(0xFF94A3B8), text = Color(0xFFF1F5F9),
+    val headerTint = if (dark) 0.10f else 0.07f
+    val bubbleDarken = if (dark) 0.45f else 0.30f
+    return AppPalette(
+        dark = dark,
+        bg = c.bg, surface1 = c.surface1, surface2 = c.surface2,
+        border = c.border,
+        accent = a1, accent2 = a2, accent3 = a3,
+        muted = c.muted, text = c.text,
         header = listOf(
-            mix(Color(0xFF0B1B2A), a1, 0.10f),
-            mix(Color(0xFF0E1622), a2, 0.07f),
-            mix(Color(0xFF131A30), a3, 0.12f)
+            mix(c.surface1, a1, headerTint),
+            c.surface1,
+            mix(c.surface1, a3, headerTint)
         ),
         userBubble = listOf(
-            mix(a1, Color.Black, 0.42f),
-            mix(a2, Color.Black, 0.48f),
-            mix(a3, Color.Black, 0.38f)
-        )
-    ) else AppPalette(
-        dark = false,
-        bg = mix(Color(0xFFF3F6FA), a1, 0.05f),
-        surface1 = mix(Color.White, a1, 0.02f),
-        surface2 = mix(Color(0xFFE7EDF4), a1, 0.10f),
-        border = mix(Color(0xFFD3DCE8), a1, 0.20f),
-        accent = accent, accent2 = accent2, accent3 = accent3,
-        muted = Color(0xFF5B6B7F), text = Color(0xFF0F172A),
-        header = listOf(
-            mix(Color.White, a1, 0.10f),
-            mix(Color(0xFFF3F6FA), a2, 0.08f),
-            mix(Color.White, a3, 0.10f)
-        ),
-        userBubble = listOf(
-            mix(a1, Color.Black, 0.28f),
-            mix(a2, Color.Black, 0.32f),
-            mix(a3, Color.Black, 0.25f)
+            mix(a1, Color.Black, bubbleDarken),
+            mix(a2, Color.Black, bubbleDarken + 0.05f),
+            mix(a3, Color.Black, bubbleDarken)
         )
     )
 }
@@ -379,6 +436,10 @@ class AiActivityState {
     var errorText by mutableStateOf<String?>(null)
     var summary by mutableStateOf<String?>(null)
     var streamText by mutableStateOf("")
+    var thinkingText by mutableStateOf("")
+    var thinkingChars by mutableStateOf(0)
+    var thinkingStartedAt by mutableStateOf(0L)
+    var thinkingMs by mutableStateOf(0L)
     var receivedChars by mutableStateOf(0)
     var startedAt by mutableStateOf(0L)
     var elapsedMs by mutableStateOf(0L)
@@ -401,7 +462,10 @@ class TabState(val uri: Uri, val documentId: String, name: String, initial: Stri
     val dirty: Boolean get() = value.text != savedText
 }
 
-data class ChatMsg(val role: String, val text: String)
+data class ChatMsg(
+    val role: String, val text: String,
+    val reasoning: String = "", val thinkingMs: Long = 0L
+)
 
 /**
  * A scope that is NOT tied to the composition. rememberCoroutineScope() is
@@ -721,6 +785,7 @@ fun AppRoot() {
                             appearance = appearance,
                             onAppearanceChange = { updateAppearance(it) },
                             chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
+                            rootUri = rootUri,
                             onAiBusy = { aiBusy = it },
                             goSettings = { screen = Screen.Settings },
                             goFiles = { screen = Screen.Files },
@@ -759,6 +824,7 @@ fun AppRoot() {
                                 appearance = appearance,
                                 onAppearanceChange = { updateAppearance(it) },
                                 chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
+                            rootUri = rootUri,
                                 onAiBusy = { aiBusy = it },
                                 goSettings = { screen = Screen.Settings },
                                 goFiles = { screen = Screen.Files },
@@ -794,7 +860,7 @@ fun ContentPane(
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
-    aiActivity: AiActivityState,
+    aiActivity: AiActivityState, rootUri: Uri? = null,
     goSettings: () -> Unit, goFiles: () -> Unit,
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
@@ -809,12 +875,14 @@ fun ContentPane(
         when (s) {
             Screen.Editor, Screen.Files -> EditorPane(
                 tabs = tabs, activeTab = activeTab, onSelectTab = onSelectTab,
-                onCloseTab = onCloseTab, onSave = onSave, goFiles = goFiles
+                onCloseTab = onCloseTab, onSave = onSave, goFiles = goFiles,
+                rootUri = rootUri
             )
             Screen.Ai -> AiPane(
                 settings = settings, tab = tabs.getOrNull(activeTab),
                 chat = chat, busy = aiBusy, onBusy = onAiBusy,
                 activity = aiActivity, animMs = animMs,
+                showThinking = appearance.showThinking,
                 goSettings = goSettings, snack = snack
             )
             Screen.Settings -> SettingsPane(
@@ -1138,10 +1206,50 @@ fun FilesPane(
 fun EditorPane(
     tabs: MutableList<TabState>, activeTab: Int,
     onSelectTab: (Int) -> Unit, onCloseTab: (Int) -> Unit,
-    onSave: (TabState) -> Unit, goFiles: () -> Unit
+    onSave: (TabState) -> Unit, goFiles: () -> Unit,
+    rootUri: Uri? = null
 ) {
     var closeConfirm by remember { mutableStateOf<Int?>(null) }
+    var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
     val tab = tabs.getOrNull(activeTab)
+    val context = LocalContext.current
+
+    preview?.let { (name, html) ->
+        val previewTab = tab
+        val previewRoot = rootUri
+        HtmlPreviewDialog(
+            title = name, html = html,
+            assetResolver = if (previewRoot != null && previewTab != null) {
+                { relativePath ->
+                    // Resolve css/js/images next to the HTML file in the
+                    // same SAF folder via document-id path arithmetic.
+                    var current = if ('/' in previewTab.documentId)
+                        previewTab.documentId.substringBeforeLast('/')
+                    else previewTab.documentId.substringBefore(':') + ":"
+                    for (part in relativePath.split('/')) {
+                        when (part) {
+                            "", "." -> Unit
+                            ".." -> if ('/' in current)
+                                current = current.substringBeforeLast('/')
+                            else -> {
+                                val decoded = java.net.URLDecoder
+                                    .decode(part, "UTF-8")
+                                current = if (current.endsWith(":"))
+                                    current + decoded else "$current/$decoded"
+                            }
+                        }
+                    }
+                    val siblingId = current
+                    val siblingUri = DocumentsContract
+                        .buildDocumentUriUsingTree(previewRoot, siblingId)
+                    val stream = context.contentResolver
+                        .openInputStream(siblingUri)
+                    if (stream == null) null
+                    else mimeTypeFor(siblingId) to stream
+                }
+            } else null
+        ) { preview = null }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(Bg).imePadding()) {
         if (tabs.isEmpty()) {
@@ -1225,6 +1333,14 @@ fun EditorPane(
                     fontSize = 12.sp, color = if (tab.dirty) Amber else Muted,
                     modifier = Modifier.weight(1f)
                 )
+                if (tab.name.substringAfterLast('.', "").lowercase()
+                        in setOf("html", "htm")) {
+                    GradientButton("Preview", Icons.Filled.Visibility,
+                        compact = true) {
+                        preview = tab.name to tab.value.text
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
                 TextButton(onClick = { onSave(tab) }, enabled = tab.dirty) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(5.dp))
@@ -1744,7 +1860,12 @@ fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCanc
             StepRow(stepState(0), "Preparing context", activity.contextLabel, animMs)
             StepRow(stepState(1), "Connecting", activity.connectLabel, animMs)
             StepRow(stepState(2), "Waiting for first token",
-                if (stage == 2) "Model is thinking" else "", animMs)
+                when {
+                    activity.thinkingChars > 0 ->
+                        "Model is thinking \u2022 ${formatCount(activity.thinkingChars)} chars \u2014 live below"
+                    stage == 2 -> "Model is thinking"
+                    else -> ""
+                }, animMs)
             StepRow(stepState(3), "Receiving response",
                 if (activity.receivedChars > 0)
                     "${formatCount(activity.receivedChars)} chars received"
@@ -1782,8 +1903,205 @@ fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCanc
     }
 }
 
+
+/**
+ * Live / saved model reasoning. While streaming it stays expanded and
+ * auto-scrolls; afterwards it collapses to a one-line summary that can be
+ * re-expanded from chat history.
+ */
+@Composable
+fun ThinkingPanel(
+    reasoning: String, live: Boolean, thinkingMs: Long, animMs: Int
+) {
+    if (reasoning.isBlank()) return
+    var expanded by remember(live) { mutableStateOf(live) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(reasoning.length, expanded) {
+        if (live && expanded) scroll.scrollTo(scroll.maxValue)
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(Violet.copy(alpha = if (Palette.dark) 0.10f else 0.08f))
+            .border(1.dp, Violet.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Psychology, contentDescription = null,
+                tint = Violet, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (live) "Thinking\u2026 ${formatElapsed(thinkingMs)} \u2022 " +
+                        "${formatCount(reasoning.length)} chars"
+                    else "Thought for ${formatElapsed(thinkingMs)} \u2022 " +
+                        "${formatCount(reasoning.length)} chars" +
+                        if (expanded) "" else " \u2014 tap to expand",
+                fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Violet,
+                modifier = Modifier.weight(1f), maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (live) {
+                TypingDots(animMs)
+                Spacer(Modifier.width(6.dp))
+            }
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp
+                else Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse thinking"
+                                     else "Expand thinking",
+                tint = Violet, modifier = Modifier.size(19.dp)
+            )
+        }
+        AnimatedVisibility(visible = expanded) {
+            Column {
+                HorizontalDivider(color = Violet.copy(alpha = 0.25f))
+                Text(
+                    reasoning.trim(),
+                    fontSize = 13.sp, lineHeight = 19.sp,
+                    fontStyle = FontStyle.Italic, color = Muted,
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(max = if (live) 220.dp else 340.dp)
+                        .verticalScroll(scroll)
+                        .padding(horizontal = 13.dp, vertical = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+fun mimeTypeFor(name: String): String =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "html", "htm" -> "text/html"
+        "css" -> "text/css"
+        "js", "mjs" -> "text/javascript"
+        "json" -> "application/json"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "svg" -> "image/svg+xml"
+        "webp" -> "image/webp"
+        "ico" -> "image/x-icon"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        "ttf" -> "font/ttf"
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "ogg" -> "audio/ogg"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "txt" -> "text/plain"
+        else -> "application/octet-stream"
+    }
+
+/**
+ * Full-screen HTML preview of the user's own code (including unsaved editor
+ * content). Relative assets are served from sibling files in the same SAF
+ * folder when [assetResolver] can resolve them; no JS bridge is exposed and
+ * file/content access inside the WebView stays disabled.
+ */
+@Composable
+fun HtmlPreviewDialog(
+    title: String, html: String,
+    assetResolver: ((String) -> Pair<String, java.io.InputStream>?)? = null,
+    onClose: () -> Unit
+) {
+    var reloadKey by remember { mutableStateOf(0) }
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    BackHandler { onClose() }
+    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+    SideEffect {
+        dialogWindow?.setLayout(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(modifier = Modifier.fillMaxSize().background(Bg)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().background(HeaderBrush)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Filled.Visibility, contentDescription = null,
+                    tint = Teal, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                        color = TextMain, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text("HTML preview", fontSize = 11.sp, color = Muted)
+                }
+                IconButton(onClick = { reloadKey++ }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Reload preview",
+                        tint = Muted)
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close preview",
+                        tint = Muted)
+                }
+            }
+            HorizontalDivider(color = CardBorder)
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.loadWithOverviewMode = true
+                        settings.useWideViewPort = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?, request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val url = request?.url ?: return null
+                                if (url.host != "aprax.local") return null
+                                val path = url.path?.removePrefix("/") ?: return null
+                                if (path.isBlank()) return null
+                                val resolved = try {
+                                    assetResolver?.invoke(path)
+                                } catch (e: Exception) { null } ?: return null
+                                return WebResourceResponse(
+                                    resolved.first, "UTF-8", resolved.second)
+                            }
+                        }
+                        webView = this
+                    }
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+        }
+    }
+    LaunchedEffect(html, reloadKey, webView) {
+        webView?.loadDataWithBaseURL(
+            "https://aprax.local/", html, "text/html", "UTF-8", null)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            webView?.stopLoading()
+            webView?.destroy()
+            webView = null
+        }
+    }
+}
+
 @Composable
 fun CodeBlockCard(code: String, lang: String, onCopy: (String) -> Unit) {
+    var showPreview by remember(code) { mutableStateOf(false) }
+    val isHtml = lang.lowercase() in setOf("html", "htm") ||
+        code.trimStart().startsWith("<!DOCTYPE html", ignoreCase = true) ||
+        code.trimStart().startsWith("<html", ignoreCase = true)
+    if (showPreview) {
+        HtmlPreviewDialog("AI code preview", code) { showPreview = false }
+    }
     // Code always sits in a dark box, in both light and dark themes.
     Column(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -1803,6 +2121,20 @@ fun CodeBlockCard(code: String, lang: String, onCopy: (String) -> Unit) {
             Text(lang, fontSize = 12.sp, color = Color(0xFFCBD5E1),
                 fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f))
+            if (isHtml) {
+                Row(
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable { showPreview = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Visibility, contentDescription = "Preview HTML",
+                        tint = Teal, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Preview", fontSize = 12.sp, color = Teal,
+                        fontWeight = FontWeight.Bold)
+                }
+            }
             Row(
                 modifier = Modifier.clip(RoundedCornerShape(8.dp))
                     .clickable { onCopy(code) }
@@ -1841,6 +2173,7 @@ fun CodeBlockCard(code: String, lang: String, onCopy: (String) -> Unit) {
 fun AssistantBubble(
     text: String, model: String, streaming: Boolean, animMs: Int,
     hasTab: Boolean,
+    reasoning: String = "", thinkingMs: Long = 0L, showThinking: Boolean = true,
     onApply: (String) -> Unit, onInsert: (String) -> Unit, onCopy: (String) -> Unit
 ) {
     Row(modifier = Modifier.fillMaxWidth()) {
@@ -1864,6 +2197,11 @@ fun AssistantBubble(
                     TypingDots(animMs)
                 }
             }
+            if (showThinking && reasoning.isNotBlank()) {
+                Spacer(Modifier.height(7.dp))
+                ThinkingPanel(reasoning, live = streaming && text.isBlank(),
+                    thinkingMs = thinkingMs, animMs = animMs)
+            }
             Spacer(Modifier.height(5.dp))
             Card(
                 colors = CardDefaults.cardColors(containerColor = Surface1),
@@ -1878,7 +2216,11 @@ fun AssistantBubble(
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (text.isBlank()) {
-                        Text("Waiting for the model…", color = Muted, fontSize = 14.sp)
+                        Text(
+                            if (reasoning.isNotBlank())
+                                "Thinking above \u2014 answer will appear here\u2026"
+                            else "Waiting for the model\u2026",
+                            color = Muted, fontSize = 14.sp)
                     } else {
                         MarkdownText(text, onCopy)
                         if (streaming) {
@@ -1940,7 +2282,7 @@ fun QuickAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () 
 fun AiPane(
     settings: AiSettings, tab: TabState?,
     chat: MutableList<ChatMsg>, busy: Boolean, onBusy: (Boolean) -> Unit,
-    activity: AiActivityState, animMs: Int,
+    activity: AiActivityState, animMs: Int, showThinking: Boolean = true,
     goSettings: () -> Unit, snack: (String) -> Unit
 ) {
     val scope = rememberAppScope()
@@ -1961,8 +2303,10 @@ fun AiPane(
     }
 
     val itemCount = chat.size + (if (activity.visible) 1 else 0) +
-        (if (busy && activity.streamText.isNotEmpty()) 1 else 0) + 1
-    LaunchedEffect(chat.size, activity.stage, activity.streamText.length / 600) {
+        (if (busy && (activity.streamText.isNotEmpty() ||
+            activity.thinkingText.isNotEmpty())) 1 else 0) + 1
+    LaunchedEffect(chat.size, activity.stage, activity.streamText.length / 600,
+        activity.thinkingText.length / 600) {
         if (itemCount > 1) listState.animateScrollToItem(itemCount - 1)
     }
 
@@ -1993,6 +2337,10 @@ fun AiPane(
         activity.errorText = null
         activity.summary = null
         activity.streamText = ""
+        activity.thinkingText = ""
+        activity.thinkingChars = 0
+        activity.thinkingStartedAt = 0L
+        activity.thinkingMs = 0L
         activity.receivedChars = 0
         activity.startedAt = System.currentTimeMillis()
         activity.elapsedMs = 0
@@ -2006,10 +2354,22 @@ fun AiPane(
                 if (activity.receivedChars > 0)
                     " • ${formatCount(activity.receivedChars)} chars received" else ""
             val partial = activity.streamText
-            if (partial.isNotBlank()) {
-                chat.add(ChatMsg("assistant", partial + "\n\n[Cancelled by you]"))
+            val partialThinking = activity.thinkingText
+            if (activity.thinkingStartedAt > 0 && activity.thinkingMs == 0L) {
+                activity.thinkingMs =
+                    System.currentTimeMillis() - activity.thinkingStartedAt
+            }
+            if (partial.isNotBlank() || partialThinking.isNotBlank()) {
+                chat.add(ChatMsg(
+                    "assistant",
+                    if (partial.isNotBlank()) partial + "\n\n[Cancelled by you]"
+                    else "[Cancelled by you]",
+                    reasoning = partialThinking,
+                    thinkingMs = activity.thinkingMs
+                ))
             }
             activity.streamText = ""
+            activity.thinkingText = ""
         }
 
         val job = scope.launch {
@@ -2032,14 +2392,43 @@ fun AiPane(
                 val call = AiStreamCall()
                 activity.call = call
                 val sb = StringBuilder()
+                val thinkSb = StringBuilder()
                 var lastUi = 0L
                 var usedFallback = false
-                val reply: String = try {
+                var answerStarted = false
+                fun pushThinkingUi() {
+                    activity.thinkingText = synchronized(thinkSb) { thinkSb.toString() }
+                    activity.thinkingChars = thinkSb.length
+                    if (activity.thinkingStartedAt > 0 && !answerStarted) {
+                        activity.thinkingMs =
+                            System.currentTimeMillis() - activity.thinkingStartedAt
+                    }
+                }
+                val reply: AiReply = try {
                     withContext(Dispatchers.IO) {
                         AiClient.chatStream(
                             settings, system = system, user = userContent, call = call,
                             onConnected = { activity.stage = 2 },
-                            onFirstToken = { activity.stage = 3 },
+                            onFirstToken = {
+                                answerStarted = true
+                                if (activity.thinkingStartedAt > 0) {
+                                    activity.thinkingMs = System.currentTimeMillis() -
+                                        activity.thinkingStartedAt
+                                }
+                                activity.stage = 3
+                            },
+                            onReasoning = { delta ->
+                                if (activity.thinkingStartedAt == 0L) {
+                                    activity.thinkingStartedAt =
+                                        System.currentTimeMillis()
+                                }
+                                synchronized(thinkSb) { thinkSb.append(delta) }
+                                val now = System.currentTimeMillis()
+                                if (now - lastUi >= 80) {
+                                    lastUi = now
+                                    pushThinkingUi()
+                                }
+                            },
                             onDelta = { delta ->
                                 synchronized(sb) { sb.append(delta) }
                                 val now = System.currentTimeMillis()
@@ -2047,6 +2436,7 @@ fun AiPane(
                                     lastUi = now
                                     activity.streamText = synchronized(sb) { sb.toString() }
                                     activity.receivedChars = sb.length
+                                    pushThinkingUi()
                                 }
                             }
                         )
@@ -2061,20 +2451,50 @@ fun AiPane(
                     synchronized(sb) { sb.setLength(0) }
                     activity.streamText = ""
                     activity.receivedChars = 0
+                    // Partial thinking already shown stays; fallback reasoning
+                    // is merged below without duplicating it.
+                    pushThinkingUi()
                     withContext(Dispatchers.IO) {
                         AiClient.chat(settings, system = system, user = userContent, call = call)
                     }
                 }
                 if (call.cancelled) throw CancellationException()
-                activity.streamText = reply
-                activity.receivedChars = reply.length
+                // Merge reasoning: streamed thinking wins; append fallback
+                // reasoning only when it adds something new.
+                synchronized(thinkSb) {
+                    if (reply.reasoning.isNotBlank() &&
+                        !thinkSb.toString().contains(reply.reasoning.trim())) {
+                        if (thinkSb.isNotEmpty()) thinkSb.append("\n")
+                        thinkSb.append(reply.reasoning)
+                    }
+                }
+                if (activity.thinkingStartedAt == 0L && thinkSb.isNotEmpty()) {
+                    activity.thinkingStartedAt = activity.startedAt
+                }
+                pushThinkingUi()
+                if (reply.text.isBlank()) {
+                    throw IllegalStateException(
+                        "The provider sent thinking but no answer text. " +
+                            "Try again or pick another model.")
+                }
+                activity.streamText = reply.text
+                activity.receivedChars = reply.text.length
                 activity.stage = 4
                 activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
+                if (activity.thinkingStartedAt > 0 && activity.thinkingMs == 0L) {
+                    activity.thinkingMs =
+                        System.currentTimeMillis() - activity.thinkingStartedAt
+                }
                 activity.summary = "Done in ${formatElapsed(activity.elapsedMs)}" +
-                    " • ${formatCount(reply.length)} chars" +
+                    " • ${formatCount(reply.text.length)} chars" +
                     if (usedFallback) " • non-streaming" else " • streamed live"
-                chat.add(ChatMsg("assistant", reply))
+                chat.add(ChatMsg(
+                    "assistant", reply.text,
+                    reasoning = synchronized(thinkSb) { thinkSb.toString() },
+                    thinkingMs = activity.thinkingMs
+                ))
                 activity.streamText = ""
+                activity.thinkingText = ""
             } catch (e: CancellationException) {
                 markCancelled()
                 throw e
@@ -2095,9 +2515,21 @@ fun AiPane(
                     activity.summary = "Failed after ${formatElapsed(activity.elapsedMs)}"
                     activity.errorText = e.message ?: e.javaClass.simpleName
                     val partial = activity.streamText
-                    if (partial.isNotBlank()) {
-                        chat.add(ChatMsg("assistant", partial))
+                    val partialThinking = activity.thinkingText
+                    if (activity.thinkingStartedAt > 0 &&
+                        activity.thinkingMs == 0L) {
+                        activity.thinkingMs =
+                            System.currentTimeMillis() - activity.thinkingStartedAt
+                    }
+                    if (partial.isNotBlank() || partialThinking.isNotBlank()) {
+                        chat.add(ChatMsg(
+                            "assistant",
+                            partial.ifBlank { "[No answer received]" },
+                            reasoning = partialThinking,
+                            thinkingMs = activity.thinkingMs
+                        ))
                         activity.streamText = ""
+                        activity.thinkingText = ""
                     }
                     chat.add(
                         ChatMsg(
@@ -2258,6 +2690,8 @@ fun AiPane(
                         AssistantBubble(
                             text = msg.text, model = settings.model,
                             streaming = false, animMs = animMs, hasTab = tab != null,
+                            reasoning = msg.reasoning, thinkingMs = msg.thinkingMs,
+                            showThinking = showThinking,
                             onApply = { applyConfirm = it },
                             onInsert = { code ->
                                 if (tab != null) {
@@ -2288,11 +2722,15 @@ fun AiPane(
                         AiActivityCard(activity, busy, animMs) { cancelAi() }
                     }
                 }
-                if (busy && activity.streamText.isNotEmpty()) {
+                if (busy && (activity.streamText.isNotEmpty() ||
+                        activity.thinkingText.isNotEmpty())) {
                     item {
                         AssistantBubble(
                             text = activity.streamText, model = settings.model,
                             streaming = true, animMs = animMs, hasTab = tab != null,
+                            reasoning = activity.thinkingText,
+                            thinkingMs = activity.thinkingMs,
+                            showThinking = showThinking,
                             onApply = {}, onInsert = {},
                             onCopy = { code ->
                                 clipboard.setText(AnnotatedString(code))
@@ -2502,37 +2940,80 @@ fun SettingsPane(
                 ThemePresets.chunked(2).forEach { rowPresets ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowPresets.forEach { preset ->
-                            val selected = appearance.preset == preset.id &&
-                                appearance.customColor == 0L
-                            Row(
+                            val pc = preset.colors(Palette.dark)
+                            val selected = migratePresetId(appearance.preset) ==
+                                preset.id
+                            Column(
                                 modifier = Modifier.weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(Surface2)
                                     .border(
                                         if (selected) 2.dp else 1.dp,
-                                        if (selected) preset.accent else CardBorder,
+                                        if (selected) pc.accent else CardBorder,
                                         RoundedCornerShape(14.dp)
                                     )
                                     .clickable {
                                         onAppearanceChange(appearance.copy(
                                             preset = preset.id, customColor = 0L))
                                     }
-                                    .padding(horizontal = 11.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(9.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                // Mini preview: theme bg, surface card, accents.
                                 Box(
-                                    modifier = Modifier.size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(Brush.linearGradient(listOf(
-                                            preset.accent, preset.accent2,
-                                            preset.accent3))),
-                                    contentAlignment = Alignment.Center
+                                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(pc.bg)
+                                        .border(1.dp, pc.border,
+                                            RoundedCornerShape(10.dp))
+                                        .padding(7.dp)
                                 ) {
-                                    if (selected) Icon(Icons.Filled.Check,
-                                        contentDescription = null, tint = Color.White,
-                                        modifier = Modifier.size(15.dp))
+                                    Column(
+                                        verticalArrangement =
+                                            Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth(0.72f)
+                                                .height(9.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(pc.surface2)
+                                        )
+                                        Row(
+                                            horizontalArrangement =
+                                                Arrangement.spacedBy(5.dp),
+                                            verticalAlignment =
+                                                Alignment.CenterVertically
+                                        ) {
+                                            listOf(pc.accent, pc.accent2,
+                                                pc.accent3).forEach { dot ->
+                                                Box(
+                                                    modifier = Modifier.size(11.dp)
+                                                        .background(dot, CircleShape)
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier.weight(1f)
+                                                    .height(6.dp)
+                                                    .clip(RoundedCornerShape(3.dp))
+                                                    .background(pc.muted
+                                                        .copy(alpha = 0.55f))
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Box(
+                                            modifier = Modifier.size(19.dp)
+                                                .align(Alignment.TopEnd)
+                                                .background(pc.accent, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp))
+                                        }
+                                    }
                                 }
-                                Spacer(Modifier.width(9.dp))
                                 Text(preset.name, fontSize = 13.sp,
                                     fontWeight = if (selected) FontWeight.Bold
                                                  else FontWeight.Medium,
@@ -2542,6 +3023,30 @@ fun SettingsPane(
                         }
                         if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
                     }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Psychology, contentDescription = null,
+                        tint = Violet, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show model thinking", fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Live reasoning panel when the model shares it",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    Switch(
+                        checked = appearance.showThinking,
+                        onCheckedChange = {
+                            onAppearanceChange(appearance.copy(showThinking = it))
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Teal,
+                            uncheckedThumbColor = Muted,
+                            uncheckedTrackColor = Surface2
+                        )
+                    )
                 }
 
                 Text("Custom accent color", fontSize = 13.sp,
@@ -2584,8 +3089,9 @@ fun SettingsPane(
                 // Fine-tune with RGB sliders (sets a custom accent).
                 val currentAccent = if (appearance.customColor != 0L)
                     Color(appearance.customColor.toInt())
-                else (ThemePresets.firstOrNull { it.id == appearance.preset }
-                    ?: ThemePresets[0]).accent
+                else (ThemePresets.firstOrNull {
+                    it.id == migratePresetId(appearance.preset)
+                } ?: ThemePresets[0]).colors(Palette.dark).accent
                 fun setChannel(r: Float, g: Float, b: Float) {
                     val c = Color(r, g, b)
                     val argb = (0xFF000000L) or
