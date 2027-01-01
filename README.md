@@ -180,3 +180,28 @@ Aprax — my@shanto.cyou
   "FILES IN <FOLDER>" label and list/grid toggle.
 - Browser fix: address bar always visible, empty state follows the
   theme (no black void in light mode).
+
+## v1.8 — Agent file tools
+
+- AI activity card removed; AI creates/edits files in the project folder
+  automatically (no permission prompts), with compact result notes.
+
+## v1.9 — In-place updates
+
+- **In-app updater**: Settings -> Connection & about -> Check for
+  updates. Downloads the latest GitHub Release APK with progress and
+  installs it over the current version — no uninstall, data preserved.
+  Optional once-a-day auto-check shows a banner on the Chats screen.
+- **Consistent signing**: CI signs every build with a stable keystore
+  provided via GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`,
+  `KEY_ALIAS`, `KEY_PASSWORD`); `app/build.gradle.kts` reads
+  `KEYSTORE_PATH` + those env vars and signs both debug and release
+  builds with it, falling back to debug signing locally.
+- **Version scheme**: CI versionCode = 1000 + GitHub run number
+  (versionName 1.9.<run>), always increasing, matching release tags
+  `v1.0.<run>`. Every push therefore produces an APK Android accepts
+  as an update of the previous one.
+- **One-time transition**: builds before stable signing used a
+  throwaway debug key, so the first stable-signed APK requires one
+  last uninstall of the old app. After that, all updates install in
+  place.

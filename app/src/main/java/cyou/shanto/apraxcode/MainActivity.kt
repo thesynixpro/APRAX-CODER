@@ -3609,6 +3609,9 @@ fun ChatsHome(
                     }
                 }
             }
+            item {
+                UpdateFlow(autoCheck = true, compact = true)
+            }
             if (showCurrent) {
                 item {
                     SessionCard(
@@ -6442,9 +6445,10 @@ fun SettingsPane(
                 Text(
                     "Storage: settings, keys (encrypted), chats and " +
                         "commands stay in private app storage on this " +
-                        "device. Version 1.7.",
+                        "device.",
                     fontSize = 12.sp, color = Muted)
             }
+            UpdateFlow(autoCheck = false)
         SectionLabel("About")
 
         Card(colors = CardDefaults.cardColors(containerColor = Surface1),
@@ -6457,7 +6461,7 @@ fun SettingsPane(
                     IconChip(Icons.Filled.AutoAwesome, Teal, size = 42)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Aprax Code 1.7", fontWeight = FontWeight.Bold,
+                        Text("Aprax Code 1.9", fontWeight = FontWeight.Bold,
                             fontSize = 16.sp)
                         Text("Agent-first coding on your phone. " +
                             "Bring your own provider.",

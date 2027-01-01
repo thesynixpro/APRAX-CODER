@@ -4,9 +4,39 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Consistent signing for in-place updates: CI provides a stable keystore
+// via environment variables (from GitHub Secrets), so every published APK
+// has the same signature and Android installs it over the previous version
+// without uninstalling. Without the env vars (local builds), the default
+// debug signing is used as before.
+val keystorePath: String? = System.getenv("KEYSTORE_PATH")
+val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+val keyAlias: String? = System.getenv("KEY_ALIAS")
+val keyPassword: String? = System.getenv("KEY_PASSWORD")
+val hasStableSigning = !keystorePath.isNullOrBlank() &&
+    !keystorePassword.isNullOrBlank() && !keyAlias.isNullOrBlank() &&
+    !keyPassword.isNullOrBlank() && file(keystorePath).exists()
+
+// Monotonic versionCode in CI: 1000 + GitHub run number, so every release
+// is newer than the last and Android accepts it as an update. The in-app
+// updater compares against this scheme (release tag v1.0.<run number>).
+val ciRunNumber: Int? = (System.getenv("CI_VERSION_CODE")
+    ?: System.getenv("GITHUB_RUN_NUMBER"))?.toIntOrNull()
+
 android {
     namespace = "cyou.shanto.apraxcode"
     compileSdk = 35
+
+    signingConfigs {
+        if (hasStableSigning) {
+            create("stable") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAlias
+                this.keyPassword = keyPassword
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "cyou.shanto.apraxcode"
@@ -14,17 +44,23 @@ android {
         // Services: one universal APK for 32/64-bit ARM and x86 devices.
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 10
+        versionName = if (ciRunNumber != null) "1.9.$ciRunNumber" else "1.9"
     }
 
     buildTypes {
+        debug {
+            if (hasStableSigning) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Signed with the debug key so the APK can be sideloaded directly.
-            // For Play Store distribution, replace with a real release keystore.
-            signingConfig = signingConfigs.getByName("debug")
+            // Stable CI keystore when available (in-place updates);
+            // otherwise the debug key so local APKs can be sideloaded.
+            signingConfig = signingConfigs.getByName(
+                if (hasStableSigning) "stable" else "debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
