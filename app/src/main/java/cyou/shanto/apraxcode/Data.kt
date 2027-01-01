@@ -297,7 +297,7 @@ object AiClient {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 15_000
-        conn.readTimeout = 120_000
+        conn.readTimeout = 240_000
         conn.setRequestProperty("Accept", "application/json")
         if (settings.apiKey.isNotBlank()) {
             conn.setRequestProperty("Authorization", "Bearer ${settings.apiKey.trim()}")

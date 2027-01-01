@@ -123,7 +123,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -164,6 +167,18 @@ class TabState(val uri: Uri, val documentId: String, name: String, initial: Stri
 }
 
 data class ChatMsg(val role: String, val text: String)
+
+/**
+ * A scope that is NOT tied to the composition. rememberCoroutineScope() is
+ * cancelled when its composable leaves the composition (tab switch via
+ * AnimatedContent, rotation, window resize), which used to abort in-flight
+ * AI requests with "The coroutine scope left the composition". Long-running
+ * work (AI chat, provider tests, file operations) must use this instead so
+ * it keeps running and updates the hoisted state when it finishes.
+ */
+@Composable
+fun rememberAppScope(): CoroutineScope =
+    remember { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -533,7 +548,7 @@ fun FilesPane(
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     var createKind by remember { mutableStateOf<String?>(null) } // "file" | "folder"
     var createName by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<DocNode?>(null) }
@@ -955,7 +970,7 @@ fun AiPane(
     chat: MutableList<ChatMsg>, busy: Boolean, onBusy: (Boolean) -> Unit,
     goSettings: () -> Unit, snack: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     val clipboard = LocalClipboardManager.current
     var input by remember { mutableStateOf("") }
     var includeFile by remember { mutableStateOf(true) }
@@ -995,6 +1010,8 @@ fun AiPane(
                     )
                 }
                 chat.add(ChatMsg("assistant", reply))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 chat.add(
                     ChatMsg(
@@ -1256,7 +1273,7 @@ fun SettingsPane(
     settings: AiSettings, onSaved: (AiSettings) -> Unit,
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberAppScope()
     var baseUrl by remember(settings) { mutableStateOf(settings.baseUrl) }
     var apiKey by remember(settings) { mutableStateOf(settings.apiKey) }
     var model by remember(settings) { mutableStateOf(settings.model) }
@@ -1281,6 +1298,8 @@ fun SettingsPane(
                     "Connected, but the provider returned no models. Type the model name manually."
                 else "Connected. ${list.size} model(s) available."
                 if (!testOnly && list.isNotEmpty()) showModels = true
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 status = null
                 onError(
