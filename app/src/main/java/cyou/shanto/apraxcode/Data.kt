@@ -273,6 +273,20 @@ class SettingsStore(context: Context) {
 
 // ----------------------------------------------------------------- AI client
 
+/** Handle for cancelling an in-flight streaming request from the UI. */
+class AiStreamCall {
+    @Volatile var connection: HttpURLConnection? = null
+    @Volatile var cancelled: Boolean = false
+    fun cancel() {
+        cancelled = true
+        try { connection?.disconnect() } catch (e: Exception) { /* already closed */ }
+    }
+}
+
+/** Thrown when streaming failed before any text arrived, so the caller can
+ *  safely retry with the plain non-streaming request. */
+class StreamUnavailableException(message: String) : Exception(message)
+
 object AiClient {
 
     /**
@@ -350,7 +364,8 @@ object AiClient {
     }
 
     /** POST {base}/chat/completions (non-streaming). Returns assistant text. */
-    fun chat(settings: AiSettings, system: String, user: String): String {
+    fun chat(settings: AiSettings, system: String, user: String,
+             call: AiStreamCall? = null): String {
         val base = normalizeBase(settings.baseUrl)
         if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
         if (settings.model.isBlank()) throw IllegalStateException(
@@ -366,6 +381,7 @@ object AiClient {
             })
         }
         val conn = open("$base/chat/completions", settings, "POST")
+        call?.connection = conn
         try {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -383,7 +399,150 @@ object AiClient {
             }
             return content
         } finally {
+            if (call?.connection === conn) call.connection = null
             conn.disconnect()
+        }
+    }
+
+    /**
+     * POST {base}/chat/completions with "stream": true and reads the SSE
+     * response token by token. [onDelta] receives each text chunk as it
+     * arrives (called on the IO thread); [onConnected] fires once response
+     * headers are in, [onFirstToken] on the first content chunk.
+     *
+     * Returns the complete assistant text. If the provider rejects
+     * streaming or errors before any text arrived, throws
+     * [StreamUnavailableException] so the caller can fall back to [chat].
+     * A 200 response that is plain JSON (provider ignored "stream") is
+     * parsed as a normal reply. Cancelling via [call] disconnects the
+     * socket, which unblocks the read.
+     */
+    fun chatStream(
+        settings: AiSettings, system: String, user: String,
+        call: AiStreamCall,
+        onConnected: () -> Unit = {},
+        onFirstToken: () -> Unit = {},
+        onDelta: (String) -> Unit
+    ): String {
+        val base = normalizeBase(settings.baseUrl)
+        if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
+        if (settings.model.isBlank()) throw IllegalStateException(
+            "Set a model name in Settings (or tap \"Fetch models\" to pick one)."
+        )
+        val payload = JSONObject().apply {
+            put("model", settings.model.trim())
+            put("temperature", settings.temperature.toDouble())
+            put("stream", true)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", system))
+                put(JSONObject().put("role", "user").put("content", user))
+            })
+        }
+        val conn = open("$base/chat/completions", settings, "POST")
+        call.connection = conn
+        val full = StringBuilder()
+        var firstTokenSeen = false
+        try {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val body = try {
+                    conn.errorStream?.let {
+                        BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+                    } ?: ""
+                } catch (e: Exception) { "" }
+                // Nothing received yet: safe for the caller to retry non-streaming,
+                // unless this is clearly an auth/endpoint problem worth surfacing.
+                if (code == 401 || code == 403 || code == 404) {
+                    throw IllegalStateException(errorMessage(code, body))
+                }
+                throw StreamUnavailableException(errorMessage(code, body))
+            }
+            onConnected()
+            val contentType = conn.contentType ?: ""
+            val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+            if (!contentType.contains("event-stream")) {
+                // Provider ignored streaming and sent one JSON reply.
+                val body = reader.use { it.readText() }
+                if (body.trimStart().startsWith("data:")) {
+                    // Mislabelled SSE; fall through to line parsing below by
+                    // re-reading from the buffered text.
+                    for (line in body.lineSequence()) {
+                        val delta = parseSseLine(line) ?: continue
+                        if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken() }
+                        full.append(delta); onDelta(delta)
+                    }
+                } else {
+                    val choices = JSONObject(body).optJSONArray("choices")
+                    val content = choices?.optJSONObject(0)
+                        ?.optJSONObject("message")?.optString("content")
+                    if (content.isNullOrBlank()) {
+                        throw StreamUnavailableException(
+                            "The provider replied without message content."
+                        )
+                    }
+                    onFirstToken()
+                    full.append(content); onDelta(content)
+                }
+                return full.toString()
+            }
+            reader.use { r ->
+                while (true) {
+                    if (call.cancelled) throw InterruptedException("Cancelled")
+                    val line = r.readLine() ?: break
+                    val delta = parseSseLine(line) ?: continue
+                    if (delta.isEmpty()) continue
+                    if (!firstTokenSeen) { firstTokenSeen = true; onFirstToken() }
+                    full.append(delta)
+                    onDelta(delta)
+                }
+            }
+            if (full.isEmpty()) {
+                throw StreamUnavailableException(
+                    "The provider opened a stream but sent no text."
+                )
+            }
+            return full.toString()
+        } catch (e: StreamUnavailableException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: Exception) {
+            if (call.cancelled) throw InterruptedException("Cancelled")
+            if (full.isEmpty()) throw StreamUnavailableException(
+                e.message ?: e.javaClass.simpleName
+            )
+            throw IllegalStateException(
+                "Connection dropped mid-reply after ${full.length} characters. " +
+                    (e.message ?: "")
+            )
+        } finally {
+            call.connection = null
+            try { conn.disconnect() } catch (e: Exception) { /* ignore */ }
+        }
+    }
+
+    /** One SSE line -> content delta, or null for keep-alives/[DONE]/junk. */
+    private fun parseSseLine(line: String): String? {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("data:")) return null
+        val data = trimmed.removePrefix("data:").trim()
+        if (data.isEmpty() || data == "[DONE]") return null
+        return try {
+            val choice = JSONObject(data).optJSONArray("choices")?.optJSONObject(0)
+                ?: return null
+            val delta = choice.optJSONObject("delta")
+            // opt() + type check: optString would turn JSON null into "null".
+            val content = delta?.opt("content") as? String
+            if (!content.isNullOrEmpty()) return content
+            // Some providers send the full message in the final chunk.
+            val message = choice.optJSONObject("message")?.opt("content") as? String
+            if (!message.isNullOrEmpty()) message else null
+        } catch (e: Exception) {
+            null
         }
     }
 }

@@ -1,3 +1,27 @@
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Violet.copy(alpha = 0.16f))
+                        .border(1.dp, Violet.copy(alpha = 0.4f), RoundedCornerShape(50))
+                        .padding(horizontal = 11.dp, vertical = 4.dp)
+                ) {
+                    Text(languageOf(tab.name), fontSize = 12.sp, color = Color(0xFFC4B5FD),
+                        fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (tab.dirty) "Unsaved changes" else "Saved",
+                    fontSize = 12.sp, color = if (tab.dirty) Amber else Muted,
+                    modifier = Modifier.weight(1f)
+                )
+                GradientButton("Save", Icons.Filled.Save, enabled = tab.dirty, compact = true) { onSave(tab) }
+            }
+            HorizontalDivider(color = CardBorder)
+
 package cyou.shanto.apraxcode
 
 import android.content.Intent
@@ -11,12 +35,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -28,6 +58,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -38,6 +69,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +78,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Comment
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -56,20 +95,23 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,8 +124,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -92,6 +136,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -107,6 +152,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -127,35 +174,123 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Bg = Color(0xFF0B0F14)
-private val Surface1 = Color(0xFF121922)
-private val Surface2 = Color(0xFF1A2433)
+private val Bg = Color(0xFF070B12)
+private val Surface1 = Color(0xFF0E1622)
+private val Surface2 = Color(0xFF162233)
+private val CardBorder = Color(0xFF22314A)
 private val Teal = Color(0xFF2DD4BF)
 private val Sky = Color(0xFF38BDF8)
+private val Violet = Color(0xFF8B5CF6)
+private val Amber = Color(0xFFFBBF24)
+private val RedSoft = Color(0xFFF87171)
 private val Muted = Color(0xFF94A3B8)
 private val TextMain = Color(0xFFF1F5F9)
+
+private val AccentBrush = Brush.linearGradient(listOf(Teal, Sky, Violet))
+private val HeaderBrush = Brush.horizontalGradient(
+    listOf(Color(0xFF0B1B2A), Color(0xFF0E1622), Color(0xFF131A30))
+)
+private val UserBubbleBrush = Brush.linearGradient(
+    listOf(Color(0xFF0F766E), Color(0xFF155E75), Color(0xFF3730A3))
+)
 
 private val AppColors = darkColorScheme(
     primary = Teal,
     onPrimary = Color(0xFF04211C),
     secondary = Sky,
+    tertiary = Violet,
     background = Bg,
     onBackground = TextMain,
     surface = Surface1,
     onSurface = TextMain,
     surfaceVariant = Surface2,
     onSurfaceVariant = Muted,
-    outline = Color(0xFF2A3648),
-    error = Color(0xFFF87171)
+    outline = CardBorder,
+    error = RedSoft
 )
+
+fun formatElapsed(ms: Long): String {
+    val sec = ms / 1000.0
+    return if (sec < 60) String.format("%.1fs", sec)
+    else String.format("%dm %02ds", (sec / 60).toInt(), (sec % 60).toInt())
+}
+
+fun formatCount(n: Int): String = String.format("%,d", n)
+
+/** Gradient primary button used across the app. */
+@Composable
+fun GradientButton(
+    text: String, icon: ImageVector? = null, enabled: Boolean = true,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier, onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (enabled) AccentBrush else Brush.linearGradient(listOf(Surface2, Surface2)))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 7.dp else 13.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null,
+                    tint = if (enabled) Color.White else Muted, modifier = Modifier.size(19.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(text, color = if (enabled) Color.White else Muted,
+                fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
+    }
+}
+
+/** Small rounded icon tile with a tinted background. */
+@Composable
+fun IconChip(icon: ImageVector, tint: Color, size: Int = 40) {
+    Box(
+        modifier = Modifier.size(size.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(12.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = null, tint = tint,
+            modifier = Modifier.size((size * 0.55f).toInt().dp))
+    }
+}
+
+/**
+ * Live state of one AI request, hoisted to AppRoot so the step timeline and
+ * streaming text survive tab switches (AiPane leaves the composition).
+ * Stage: 0 preparing, 1 connecting, 2 waiting for first token,
+ * 3 receiving, 4 done, 5 error, 6 cancelled.
+ */
+class AiActivityState {
+    var visible by mutableStateOf(false)
+    var stage by mutableStateOf(0)
+    var contextLabel by mutableStateOf("")
+    var connectLabel by mutableStateOf("")
+    var fallbackNote by mutableStateOf<String?>(null)
+    var errorText by mutableStateOf<String?>(null)
+    var summary by mutableStateOf<String?>(null)
+    var streamText by mutableStateOf("")
+    var receivedChars by mutableStateOf(0)
+    var startedAt by mutableStateOf(0L)
+    var elapsedMs by mutableStateOf(0L)
+    var failedStage by mutableStateOf(2)
+    var call: AiStreamCall? = null
+    var job: Job? = null
+}
 
 enum class Screen(val label: String, val icon: ImageVector) {
     Files("Files", Icons.Filled.FolderOpen),
     Editor("Code", Icons.Filled.Code),
-    Ai("AI", Icons.Filled.Star),
+    Ai("AI", Icons.Filled.AutoAwesome),
     Settings("Settings", Icons.Filled.Settings)
 }
 
@@ -225,6 +360,7 @@ fun AppRoot() {
 
     val chat = remember { mutableStateListOf<ChatMsg>() }
     var aiBusy by remember { mutableStateOf(false) }
+    val aiActivity = remember { AiActivityState() }
 
     var dialogMessage by remember { mutableStateOf<String?>(null) }
 
@@ -336,50 +472,83 @@ fun AppRoot() {
             containerColor = Bg,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Surface1),
-                    title = {
-                        Column {
-                            Text("Aprax Code", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text(
-                                when (screen) {
-                                    Screen.Files -> stack.joinToString(" / ") { it.second }
-                                        .ifBlank { "Pick a folder to start coding" }
-                                    Screen.Editor -> currentTab?.let {
-                                        it.name + if (it.dirty) "  •  unsaved" else ""
-                                    } ?: "No file open"
-                                    Screen.Ai -> settings.model.ifBlank { "Set up your AI provider" }
-                                    Screen.Settings -> "OpenAI-compatible provider"
-                                },
-                                fontSize = 12.sp, color = Muted,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    },
-                    actions = {
-                        if (screen == Screen.Editor && currentTab != null) {
-                            IconButton(onClick = { saveTab(currentTab) }, enabled = currentTab.dirty) {
-                                Icon(Icons.Filled.Save, contentDescription = "Save",
-                                    tint = if (currentTab.dirty) Teal else Muted)
+                Box(modifier = Modifier.fillMaxWidth().background(HeaderBrush)) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent
+                        ),
+                        title = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier.size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(AccentBrush),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.Code, contentDescription = null,
+                                        tint = Color.White, modifier = Modifier.size(21.dp))
+                                }
+                                Spacer(Modifier.width(11.dp))
+                                Column {
+                                    Text("Aprax Code", fontWeight = FontWeight.Bold,
+                                        fontSize = 18.sp, color = TextMain)
+                                    Text(
+                                        when (screen) {
+                                            Screen.Files -> stack.joinToString(" / ") { it.second }
+                                                .ifBlank { "Pick a folder to start coding" }
+                                            Screen.Editor -> currentTab?.let {
+                                                it.name + if (it.dirty) "  \u2022  unsaved" else ""
+                                            } ?: "No file open"
+                                            Screen.Ai -> if (aiBusy) "AI is working\u2026"
+                                                else settings.model.ifBlank { "Set up your AI provider" }
+                                            Screen.Settings -> "OpenAI-compatible provider"
+                                        },
+                                        fontSize = 12.sp, color = Muted,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        },
+                        actions = {
+                            if (screen == Screen.Ai && aiBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp).padding(end = 4.dp),
+                                    color = Teal, strokeWidth = 2.dp
+                                )
+                            }
+                            if (screen == Screen.Editor && currentTab != null) {
+                                IconButton(onClick = { saveTab(currentTab) },
+                                    enabled = currentTab.dirty) {
+                                    Icon(Icons.Filled.Save, contentDescription = "Save",
+                                        tint = if (currentTab.dirty) Teal else Muted)
+                                }
+                            }
+                            if (screen == Screen.Files && rootUri != null) {
+                                IconButton(onClick = { refreshFiles() }) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh",
+                                        tint = Muted)
+                                }
                             }
                         }
-                        if (screen == Screen.Files && rootUri != null) {
-                            IconButton(onClick = { refreshFiles() }) {
-                                Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
-                            }
-                        }
-                    }
-                )
+                    )
+                }
             },
             bottomBar = {
                 if (!wide) {
-                    NavigationBar(containerColor = Surface1) {
+                    NavigationBar(containerColor = Surface1, tonalElevation = 0.dp) {
                         Screen.values().forEach { s ->
                             NavigationBarItem(
                                 selected = screen == s,
                                 onClick = { screen = s },
                                 icon = { Icon(s.icon, contentDescription = s.label) },
-                                label = { Text(s.label) }
+                                label = { Text(s.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Teal,
+                                    selectedTextColor = Teal,
+                                    indicatorColor = Teal.copy(alpha = 0.16f),
+                                    unselectedIconColor = Muted,
+                                    unselectedTextColor = Muted
+                                )
                             )
                         }
                     }
@@ -395,7 +564,14 @@ fun AppRoot() {
                                 selected = screen == s,
                                 onClick = { screen = s },
                                 icon = { Icon(s.icon, contentDescription = s.label) },
-                                label = { Text(s.label) }
+                                label = { Text(s.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = Teal,
+                                    selectedTextColor = Teal,
+                                    indicatorColor = Teal.copy(alpha = 0.16f),
+                                    unselectedIconColor = Muted,
+                                    unselectedTextColor = Muted
+                                )
                             )
                         }
                     }
@@ -426,7 +602,7 @@ fun AppRoot() {
                             onSave = { saveTab(it) },
                             settings = settings,
                             onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
-                            chat = chat, aiBusy = aiBusy,
+                            chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                             onAiBusy = { aiBusy = it },
                             goSettings = { screen = Screen.Settings },
                             goFiles = { screen = Screen.Files },
@@ -462,7 +638,7 @@ fun AppRoot() {
                                 onSave = { saveTab(it) },
                                 settings = settings,
                                 onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
-                                chat = chat, aiBusy = aiBusy,
+                                chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                                 onAiBusy = { aiBusy = it },
                                 goSettings = { screen = Screen.Settings },
                                 goFiles = { screen = Screen.Files },
@@ -496,6 +672,7 @@ fun ContentPane(
     onSave: (TabState) -> Unit,
     settings: AiSettings, onSettingsSaved: (AiSettings) -> Unit,
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
+    aiActivity: AiActivityState,
     goSettings: () -> Unit, goFiles: () -> Unit,
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
@@ -515,6 +692,7 @@ fun ContentPane(
             Screen.Ai -> AiPane(
                 settings = settings, tab = tabs.getOrNull(activeTab),
                 chat = chat, busy = aiBusy, onBusy = onAiBusy,
+                activity = aiActivity, animMs = animMs,
                 goSettings = goSettings, snack = snack
             )
             Screen.Settings -> SettingsPane(
@@ -562,8 +740,14 @@ fun FilesPane(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Filled.Code, contentDescription = null,
-                    tint = Teal, modifier = Modifier.size(72.dp))
+                Box(
+                    modifier = Modifier.size(96.dp).clip(CircleShape)
+                        .background(AccentBrush),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Code, contentDescription = null,
+                        tint = Color.White, modifier = Modifier.size(48.dp))
+                }
                 Spacer(Modifier.height(16.dp))
                 Text("Code anywhere on your phone",
                     fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
@@ -578,11 +762,11 @@ fun FilesPane(
                     color = Muted, textAlign = TextAlign.Center
                 )
                 Spacer(Modifier.height(20.dp))
-                Button(onClick = onPickFolder) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (folderLost) "Pick folder again" else "Pick a folder")
-                }
+                GradientButton(
+                    text = if (folderLost) "Pick folder again" else "Pick a folder",
+                    icon = Icons.Filled.FolderOpen,
+                    onClick = onPickFolder
+                )
                 Spacer(Modifier.height(12.dp))
                 Text("Uses Android's folder picker. No storage permission needed.",
                     fontSize = 12.sp, color = Muted, textAlign = TextAlign.Center)
@@ -602,18 +786,25 @@ fun FilesPane(
             }
             Row(
                 modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 stack.forEachIndexed { i, (_, name) ->
-                    Text(
-                        name,
-                        color = if (i == stack.lastIndex) Teal else Muted,
-                        fontWeight = if (i == stack.lastIndex) FontWeight.Bold else FontWeight.Normal,
-                        fontSize = 14.sp,
-                        modifier = Modifier.clickable { onBreadcrumb(i) }.padding(4.dp),
-                        maxLines = 1
-                    )
-                    if (i < stack.lastIndex) Text("/", color = Muted)
+                    val last = i == stack.lastIndex
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(if (last) Teal.copy(alpha = 0.16f) else Surface2)
+                            .border(1.dp, if (last) Teal.copy(alpha = 0.4f) else CardBorder,
+                                RoundedCornerShape(50))
+                            .clickable { onBreadcrumb(i) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(name, color = if (last) Teal else Muted,
+                            fontWeight = if (last) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 13.sp, maxLines = 1)
+                    }
+                    if (!last) Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                        tint = Muted, modifier = Modifier.size(16.dp))
                 }
             }
             IconButton(onClick = { createKind = "file"; createName = "" }) {
@@ -626,7 +817,7 @@ fun FilesPane(
                 Icon(Icons.Filled.FolderOpen, contentDescription = "Change folder")
             }
         }
-        HorizontalDivider(color = Surface2)
+        HorizontalDivider(color = CardBorder)
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (loading && entries.isEmpty()) {
@@ -638,37 +829,46 @@ fun FilesPane(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null,
-                        tint = Muted, modifier = Modifier.size(48.dp))
+                    IconChip(Icons.Filled.FolderOpen, Amber, size = 64)
                     Spacer(Modifier.height(10.dp))
                     Text("This folder is empty.", color = Muted)
                     Text("Tap + to create your first file.", color = Muted, fontSize = 13.sp)
                 }
             } else {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     items(entries, key = { it.documentId }) { node ->
                         val (icon, tint) = fileIcon(node)
                         var menu by remember(node.documentId) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Surface1)
+                                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
                                 .clickable {
                                     if (node.isDirectory) onNavigate(node) else onOpenFile(node)
                                 }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(icon, contentDescription = null, tint = tint,
-                                modifier = Modifier.size(26.dp))
+                            IconChip(icon, tint, size = 42)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(node.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    fontSize = 15.sp)
+                                    fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Text(
                                     if (node.isDirectory) "Folder"
                                     else listOf(languageOf(node.name), SafRepo.formatSize(node.size))
-                                        .filter { it.isNotBlank() }.joinToString("  •  "),
+                                        .filter { it.isNotBlank() }.joinToString("  \u2022  "),
                                     fontSize = 12.sp, color = Muted
                                 )
+                            }
+                            if (node.isDirectory) {
+                                Icon(Icons.Filled.ChevronRight, contentDescription = null,
+                                    tint = Muted, modifier = Modifier.size(20.dp))
                             }
                             Box {
                                 IconButton(onClick = { menu = true }) {
@@ -693,7 +893,6 @@ fun FilesPane(
                                 }
                             }
                         }
-                        HorizontalDivider(color = Surface1, modifier = Modifier.padding(start = 52.dp))
                     }
                 }
             }
@@ -827,19 +1026,21 @@ fun EditorPane(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Icon(Icons.Filled.Code, contentDescription = null,
-                    tint = Teal, modifier = Modifier.size(64.dp))
+                Box(
+                    modifier = Modifier.size(88.dp).clip(CircleShape)
+                        .background(AccentBrush),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Code, contentDescription = null,
+                        tint = Color.White, modifier = Modifier.size(44.dp))
+                }
                 Spacer(Modifier.height(14.dp))
                 Text("No file open", fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text("Open a file from your folder to start coding.",
                     color = Muted, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(18.dp))
-                Button(onClick = goFiles) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Browse files")
-                }
+                GradientButton("Browse files", Icons.Filled.FolderOpen, onClick = goFiles)
             }
             return@Column
         }
@@ -848,30 +1049,35 @@ fun EditorPane(
         Row(
             modifier = Modifier.fillMaxWidth().background(Surface1)
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             tabs.forEachIndexed { i, t ->
                 val selected = i == activeTab
                 Row(
                     modifier = Modifier
+                        .clip(RoundedCornerShape(50))
                         .background(
-                            if (selected) Surface2 else Color.Transparent,
-                            RoundedCornerShape(8.dp)
+                            if (selected) Teal.copy(alpha = 0.16f) else Surface2
                         )
+                        .border(1.dp,
+                            if (selected) Teal.copy(alpha = 0.55f) else CardBorder,
+                            RoundedCornerShape(50))
                         .clickable { onSelectTab(i) }
-                        .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                        .padding(start = 14.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (t.dirty) {
                         Box(
                             modifier = Modifier.size(7.dp)
-                                .background(Color(0xFFFBBF24), RoundedCornerShape(50))
+                                .background(Amber, CircleShape)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(7.dp))
                     }
                     Text(t.name, fontSize = 13.sp,
-                        color = if (selected) TextMain else Muted, maxLines = 1)
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (selected) Teal else Muted, maxLines = 1)
                     IconButton(
                         onClick = { if (t.dirty) closeConfirm = i else onCloseTab(i) },
                         modifier = Modifier.size(26.dp)
@@ -880,9 +1086,9 @@ fun EditorPane(
                             tint = Muted, modifier = Modifier.size(15.dp))
                     }
                 }
-                Spacer(Modifier.width(4.dp))
             }
         }
+        HorizontalDivider(color = CardBorder)
 
         if (tab != null) {
             Row(
@@ -922,7 +1128,7 @@ fun EditorPane(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.weight(1f).fillMaxWidth()
                     .verticalScroll(remember(tab.documentId) { ScrollState(0) })
                     .padding(vertical = 10.dp)
             ) {
@@ -942,6 +1148,23 @@ fun EditorPane(
                             .padding(end = 16.dp)
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Surface1)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.size(8.dp).background(
+                    if (tab.dirty) Amber else Teal, CircleShape))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${languageOf(tab.name)}  \u2022  $lineCount lines  \u2022  " +
+                        "${formatCount(tab.value.text.length)} chars",
+                    fontSize = 11.sp, color = Muted, modifier = Modifier.weight(1f)
+                )
+                Text(if (tab.dirty) "Unsaved" else "Saved",
+                    fontSize = 11.sp, color = if (tab.dirty) Amber else Teal,
+                    fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -964,10 +1187,362 @@ fun EditorPane(
     }
 }
 
+// --------------------------------------------------------------- AI pane
+
+data class MsgSegment(val isCode: Boolean, val lang: String, val text: String)
+
+fun parseSegments(markdown: String): List<MsgSegment> {
+    val regex = Regex("```([A-Za-z0-9_+-]*)\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
+    val out = mutableListOf<MsgSegment>()
+    var last = 0
+    for (m in regex.findAll(markdown)) {
+        if (m.range.first > last) {
+            val t = markdown.substring(last, m.range.first).trim()
+            if (t.isNotEmpty()) out += MsgSegment(false, "", t)
+        }
+        out += MsgSegment(true, m.groupValues[1].ifBlank { "code" },
+            m.groupValues[2].trimEnd('\n'))
+        last = m.range.last + 1
+    }
+    if (last < markdown.length) {
+        val t = markdown.substring(last).trim()
+        if (t.isNotEmpty()) out += MsgSegment(false, "", t)
+    }
+    if (out.isEmpty()) out += MsgSegment(false, "", markdown)
+    return out
+}
+
+@Composable
+fun TypingDots(animMs: Int) {
+    if (animMs == 0) {
+        Text("...", color = Teal, fontWeight = FontWeight.Bold)
+        return
+    }
+    val transition = rememberInfiniteTransition(label = "typing")
+    val phase by transition.animateFloat(
+        initialValue = 0f, targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "typingPhase"
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        for (i in 0..2) {
+            val d = phase - i
+            val dist = if (d < 0) -d else d
+            val alpha = (1.1f - dist * 0.55f).coerceIn(0.25f, 1f)
+            Box(
+                modifier = Modifier.size(7.dp)
+                    .background(Teal.copy(alpha = alpha), CircleShape)
+            )
+        }
+    }
+}
+
+/** state: 0 pending, 1 active, 2 done, 3 error, 4 cancelled */
+@Composable
+fun StepRow(state: Int, title: String, detail: String, animMs: Int, last: Boolean = false) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier.size(26.dp).clip(CircleShape)
+                    .background(
+                        when (state) {
+                            2 -> Teal.copy(alpha = 0.18f)
+                            1 -> Sky.copy(alpha = 0.18f)
+                            3 -> RedSoft.copy(alpha = 0.18f)
+                            4 -> Amber.copy(alpha = 0.18f)
+                            else -> Surface2
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                when (state) {
+                    2 -> Icon(Icons.Filled.Check, contentDescription = null,
+                        tint = Teal, modifier = Modifier.size(15.dp))
+                    1 -> CircularProgressIndicator(modifier = Modifier.size(15.dp),
+                        color = Sky, strokeWidth = 2.dp)
+                    3 -> Icon(Icons.Filled.Close, contentDescription = null,
+                        tint = RedSoft, modifier = Modifier.size(15.dp))
+                    4 -> Icon(Icons.Filled.Stop, contentDescription = null,
+                        tint = Amber, modifier = Modifier.size(13.dp))
+                    else -> Box(modifier = Modifier.size(7.dp)
+                        .background(Muted, CircleShape))
+                }
+            }
+            if (!last) {
+                Box(modifier = Modifier.width(2.dp).height(16.dp)
+                    .background(if (state == 2) Teal.copy(alpha = 0.5f) else CardBorder))
+            }
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(modifier = Modifier.weight(1f).padding(bottom = if (last) 0.dp else 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 14.sp,
+                    fontWeight = if (state == 1) FontWeight.Bold else FontWeight.Medium,
+                    color = when (state) {
+                        0 -> Muted
+                        3 -> RedSoft
+                        4 -> Amber
+                        else -> TextMain
+                    })
+                if (state == 1) {
+                    Spacer(Modifier.width(9.dp))
+                    TypingDots(animMs)
+                }
+            }
+            if (detail.isNotBlank()) {
+                Text(detail, fontSize = 12.sp, color = Muted)
+            }
+        }
+    }
+}
+
+@Composable
+fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCancel: () -> Unit) {
+    val stage = activity.stage
+    fun stepState(index: Int): Int = when {
+        stage == 4 -> 2
+        stage == 5 -> when {
+            index < activity.failedStage -> 2
+            index == activity.failedStage -> 3
+            else -> 0
+        }
+        stage == 6 -> when {
+            index < activity.failedStage -> 2
+            index == activity.failedStage -> 4
+            else -> 0
+        }
+        index < stage -> 2
+        index == stage -> 1
+        else -> 0
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Surface1),
+        shape = RoundedCornerShape(20.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconChip(Icons.Filled.Bolt, Teal, size = 34)
+                Spacer(Modifier.width(10.dp))
+                Text("AI activity", fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Surface2)
+                        .border(1.dp, CardBorder, RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Schedule, contentDescription = null,
+                            tint = Muted, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(formatElapsed(activity.elapsedMs), fontSize = 12.sp,
+                            color = Muted, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                if (busy) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(RedSoft.copy(alpha = 0.14f))
+                            .border(1.dp, RedSoft.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .clickable { onCancel() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.Stop, contentDescription = "Cancel",
+                                tint = RedSoft, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Cancel", color = RedSoft, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            StepRow(stepState(0), "Preparing context", activity.contextLabel, animMs)
+            StepRow(stepState(1), "Connecting", activity.connectLabel, animMs)
+            StepRow(stepState(2), "Waiting for first token",
+                if (stage == 2) "Model is thinking" else "", animMs)
+            StepRow(stepState(3), "Receiving response",
+                if (activity.receivedChars > 0)
+                    "${formatCount(activity.receivedChars)} chars received"
+                else "Tokens will stream in live below", animMs)
+            StepRow(
+                stepState(4),
+                when (stage) {
+                    4 -> "Done"
+                    5 -> "Failed"
+                    6 -> "Cancelled"
+                    else -> "Finishing"
+                },
+                activity.summary ?: "", animMs, last = true
+            )
+            activity.fallbackNote?.let { note ->
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(Amber.copy(alpha = 0.10f))
+                        .border(1.dp, Amber.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = null,
+                        tint = Amber, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(note, fontSize = 12.sp, color = Color(0xFFFDE68A))
+                }
+            }
+            activity.errorText?.let { err ->
+                Spacer(Modifier.height(10.dp))
+                Text(err, fontSize = 13.sp, color = RedSoft)
+            }
+        }
+    }
+}
+
+@Composable
+fun CodeBlockCard(code: String, lang: String, onCopy: (String) -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF0A0F16))
+            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().background(Surface2)
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Code, contentDescription = null,
+                tint = Teal, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(7.dp))
+            Text(lang, fontSize = 12.sp, color = Muted,
+                fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+            IconButton(onClick = { onCopy(code) }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy code",
+                    tint = Muted, modifier = Modifier.size(16.dp))
+            }
+        }
+        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            Text(code, fontSize = 13.sp, fontFamily = FontFamily.Monospace,
+                color = Color(0xFFE2E8F0),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+        }
+    }
+}
+
+@Composable
+fun AssistantBubble(
+    text: String, model: String, streaming: Boolean, animMs: Int,
+    hasTab: Boolean,
+    onApply: (String) -> Unit, onInsert: (String) -> Unit, onCopy: (String) -> Unit
+) {
+    Row(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier.size(34.dp).clip(CircleShape).background(AccentBrush),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.AutoAwesome, contentDescription = null,
+                tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(9.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("AI", fontSize = 12.sp, color = Teal, fontWeight = FontWeight.Bold)
+                if (model.isNotBlank()) {
+                    Text("  •  $model", fontSize = 11.sp, color = Muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (streaming) {
+                    Spacer(Modifier.width(8.dp))
+                    TypingDots(animMs)
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Surface1),
+                shape = RoundedCornerShape(
+                    topStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp
+                ),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(13.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    if (text.isBlank()) {
+                        Text("Waiting for the model…", color = Muted, fontSize = 14.sp)
+                    } else {
+                        parseSegments(text).forEach { seg ->
+                            if (seg.isCode) CodeBlockCard(seg.text, seg.lang, onCopy)
+                            else Text(seg.text, fontSize = 14.sp, color = TextMain)
+                        }
+                        if (streaming) {
+                            Text("▍", color = Teal, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            if (!streaming) {
+                val code = remember(text) { extractCodeBlock(text) }
+                if (code != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GradientButton("Apply to editor", Icons.Filled.Check,
+                            enabled = hasTab, compact = true) { onApply(code) }
+                        OutlinedButton(onClick = { onInsert(code) }, enabled = hasTab) {
+                            Text("Insert at cursor")
+                        }
+                        OutlinedButton(onClick = { onCopy(code) }) {
+                            Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Copy code")
+                        }
+                    }
+                    if (!hasTab) {
+                        Spacer(Modifier.height(5.dp))
+                        Text("Open a file to apply this code.", fontSize = 12.sp, color = Muted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun QuickAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(50))
+            .background(Surface1)
+            .border(1.dp, if (enabled) Teal.copy(alpha = 0.35f) else CardBorder,
+                RoundedCornerShape(50))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null,
+                tint = if (enabled) Teal else Muted, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(7.dp))
+            Text(label, fontSize = 13.sp, color = if (enabled) TextMain else Muted,
+                fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
 @Composable
 fun AiPane(
     settings: AiSettings, tab: TabState?,
     chat: MutableList<ChatMsg>, busy: Boolean, onBusy: (Boolean) -> Unit,
+    activity: AiActivityState, animMs: Int,
     goSettings: () -> Unit, snack: (String) -> Unit
 ) {
     val scope = rememberAppScope()
@@ -977,8 +1552,25 @@ fun AiPane(
     var applyConfirm by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(chat.size, busy) {
-        if (chat.isNotEmpty()) listState.animateScrollToItem(chat.size - 1)
+    // Live elapsed timer while a request runs.
+    LaunchedEffect(busy) {
+        while (busy) {
+            if (activity.startedAt > 0) {
+                activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
+            }
+            delay(200)
+        }
+    }
+
+    val itemCount = chat.size + (if (activity.visible) 1 else 0) +
+        (if (busy && activity.streamText.isNotEmpty()) 1 else 0) + 1
+    LaunchedEffect(chat.size, activity.stage, activity.streamText.length / 600) {
+        if (itemCount > 1) listState.animateScrollToItem(itemCount - 1)
+    }
+
+    fun cancelAi() {
+        activity.call?.cancel()
+        activity.job?.cancel()
     }
 
     fun send(prompt: String) {
@@ -986,8 +1578,43 @@ fun AiPane(
         if (trimmed.isEmpty() || busy) return
         input = ""
         chat.add(ChatMsg("user", trimmed))
+
+        val fileChars = if (includeFile && tab != null)
+            minOf(tab.value.text.length, 30_000) else 0
+        activity.visible = true
+        activity.stage = 0
+        activity.failedStage = 2
+        activity.contextLabel = if (includeFile && tab != null)
+            "${tab.name} • ${formatCount(fileChars)} chars of context"
+        else "No file context"
+        val host = AiClient.normalizeBase(settings.baseUrl)
+            .substringAfter("://").substringBefore("/")
+        activity.connectLabel = listOf(host, settings.model)
+            .filter { it.isNotBlank() }.joinToString(" • ")
+        activity.fallbackNote = null
+        activity.errorText = null
+        activity.summary = null
+        activity.streamText = ""
+        activity.receivedChars = 0
+        activity.startedAt = System.currentTimeMillis()
+        activity.elapsedMs = 0
         onBusy(true)
-        scope.launch {
+
+        fun markCancelled() {
+            activity.failedStage = activity.stage.coerceIn(0, 3)
+            activity.stage = 6
+            activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
+            activity.summary = "Cancelled after ${formatElapsed(activity.elapsedMs)}" +
+                if (activity.receivedChars > 0)
+                    " • ${formatCount(activity.receivedChars)} chars received" else ""
+            val partial = activity.streamText
+            if (partial.isNotBlank()) {
+                chat.add(ChatMsg("assistant", partial + "\n\n[Cancelled by you]"))
+            }
+            activity.streamText = ""
+        }
+
+        val job = scope.launch {
             try {
                 val userContent = buildString {
                     append(trimmed)
@@ -999,55 +1626,123 @@ fun AiPane(
                         append("```\n").append(capped).append("\n```")
                     }
                 }
-                val reply = withContext(Dispatchers.IO) {
-                    AiClient.chat(
-                        settings,
-                        system = "You are a senior coding assistant inside a mobile code editor. " +
-                            "Be concise and practical. When you provide code, put the complete " +
-                            "code in a single fenced code block so the user can apply it to the " +
-                            "editor with one tap. Explain briefly outside the code block.",
-                        user = userContent
+                val system = "You are a senior coding assistant inside a mobile code editor. " +
+                    "Be concise and practical. When you provide code, put the complete " +
+                    "code in a single fenced code block so the user can apply it to the " +
+                    "editor with one tap. Explain briefly outside the code block."
+                activity.stage = 1
+                val call = AiStreamCall()
+                activity.call = call
+                val sb = StringBuilder()
+                var lastUi = 0L
+                var usedFallback = false
+                val reply: String = try {
+                    withContext(Dispatchers.IO) {
+                        AiClient.chatStream(
+                            settings, system = system, user = userContent, call = call,
+                            onConnected = { activity.stage = 2 },
+                            onFirstToken = { activity.stage = 3 },
+                            onDelta = { delta ->
+                                synchronized(sb) { sb.append(delta) }
+                                val now = System.currentTimeMillis()
+                                if (now - lastUi >= 80) {
+                                    lastUi = now
+                                    activity.streamText = synchronized(sb) { sb.toString() }
+                                    activity.receivedChars = sb.length
+                                }
+                            }
+                        )
+                    }
+                } catch (e: StreamUnavailableException) {
+                    if (call.cancelled) throw CancellationException()
+                    usedFallback = true
+                    activity.fallbackNote =
+                        "Streaming unavailable (${e.message ?: "provider error"}). " +
+                            "Retrying without streaming — the full reply will appear at once."
+                    activity.stage = 2
+                    synchronized(sb) { sb.setLength(0) }
+                    activity.streamText = ""
+                    activity.receivedChars = 0
+                    withContext(Dispatchers.IO) {
+                        AiClient.chat(settings, system = system, user = userContent, call = call)
+                    }
+                }
+                if (call.cancelled) throw CancellationException()
+                activity.streamText = reply
+                activity.receivedChars = reply.length
+                activity.stage = 4
+                activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
+                activity.summary = "Done in ${formatElapsed(activity.elapsedMs)}" +
+                    " • ${formatCount(reply.length)} chars" +
+                    if (usedFallback) " • non-streaming" else " • streamed live"
+                chat.add(ChatMsg("assistant", reply))
+                activity.streamText = ""
+            } catch (e: CancellationException) {
+                markCancelled()
+                throw e
+            } catch (e: InterruptedException) {
+                if (activity.call?.cancelled == true) markCancelled()
+                else {
+                    activity.failedStage = activity.stage.coerceIn(0, 3)
+                    activity.stage = 5
+                    activity.errorText = e.message ?: "Interrupted"
+                }
+            } catch (e: Exception) {
+                if (activity.call?.cancelled == true) {
+                    markCancelled()
+                } else {
+                    activity.failedStage = activity.stage.coerceIn(0, 3)
+                    activity.stage = 5
+                    activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
+                    activity.summary = "Failed after ${formatElapsed(activity.elapsedMs)}"
+                    activity.errorText = e.message ?: e.javaClass.simpleName
+                    val partial = activity.streamText
+                    if (partial.isNotBlank()) {
+                        chat.add(ChatMsg("assistant", partial))
+                        activity.streamText = ""
+                    }
+                    chat.add(
+                        ChatMsg(
+                            "assistant",
+                            "Could not get a reply from your provider.\n\n" +
+                                (e.message ?: e.javaClass.simpleName) +
+                                "\n\nCheck Settings: base URL, API key and model name."
+                        )
                     )
                 }
-                chat.add(ChatMsg("assistant", reply))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                chat.add(
-                    ChatMsg(
-                        "assistant",
-                        "Could not get a reply from your provider.\n\n" +
-                            (e.message ?: e.javaClass.simpleName) +
-                            "\n\nCheck Settings: base URL, API key and model name."
-                    )
-                )
             } finally {
                 onBusy(false)
+                activity.call = null
             }
         }
+        activity.job = job
     }
 
     Column(modifier = Modifier.fillMaxSize().background(Bg).imePadding()) {
         if (settings.model.isBlank() || settings.baseUrl.isBlank()) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Surface2)
+                colors = CardDefaults.cardColors(containerColor = Surface1),
+                shape = RoundedCornerShape(20.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Teal.copy(alpha = 0.35f))
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Star, contentDescription = null, tint = Teal)
-                        Spacer(Modifier.width(10.dp))
-                        Text("Connect your AI provider", fontWeight = FontWeight.Bold)
+                        IconChip(Icons.Filled.AutoAwesome, Teal, size = 42)
+                        Spacer(Modifier.width(12.dp))
+                        Text("Connect your AI provider",
+                            fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(
                         "Aprax Code works with any OpenAI-compatible provider — OpenAI, " +
                             "OpenRouter, Groq, Together, a local Ollama / LM Studio, and more. " +
                             "Add your base URL, API key and model to start.",
                         color = Muted, fontSize = 14.sp
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = goSettings) { Text("Open AI settings") }
+                    Spacer(Modifier.height(14.dp))
+                    GradientButton("Open AI settings", Icons.Filled.Settings,
+                        onClick = goSettings)
                 }
             }
         }
@@ -1055,191 +1750,202 @@ fun AiPane(
         // Quick actions
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AssistChip(
-                onClick = { send("Explain this code simply, step by step.") },
-                label = { Text("Explain code") }, enabled = tab != null && !busy
-            )
-            AssistChip(
-                onClick = {
-                    send("Find bugs and improve this code. Return the complete fixed file " +
-                        "in one fenced code block, then briefly list what you changed.")
-                },
-                label = { Text("Fix / improve") }, enabled = tab != null && !busy
-            )
-            AssistChip(
-                onClick = {
-                    send("Add clear comments and documentation to this code. Return the " +
-                        "complete file in one fenced code block.")
-                },
-                label = { Text("Add comments") }, enabled = tab != null && !busy
-            )
-            AssistChip(
-                onClick = {
-                    input = "Write code that "
-                },
-                label = { Text("Generate code…") }, enabled = !busy
-            )
+            QuickAction(Icons.Filled.Lightbulb, "Explain code", tab != null && !busy) {
+                send("Explain this code simply, step by step.")
+            }
+            QuickAction(Icons.Filled.BugReport, "Fix / improve", tab != null && !busy) {
+                send("Find bugs and improve this code. Return the complete fixed file " +
+                    "in one fenced code block, then briefly list what you changed.")
+            }
+            QuickAction(Icons.Filled.Comment, "Add comments", tab != null && !busy) {
+                send("Add clear comments and documentation to this code. Return the " +
+                    "complete file in one fenced code block.")
+            }
+            QuickAction(Icons.Filled.AutoAwesome, "Generate code…", !busy) {
+                input = "Write code that "
+            }
             if (chat.isNotEmpty()) {
-                AssistChip(
-                    onClick = { chat.clear() },
-                    label = { Text("Clear chat") }, enabled = !busy
-                )
+                QuickAction(Icons.Filled.Delete, "Clear chat", !busy) {
+                    chat.clear()
+                    activity.visible = false
+                }
             }
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Surface1)
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Switch(checked = includeFile && tab != null, onCheckedChange = { includeFile = it },
-                enabled = tab != null)
+            Icon(Icons.Filled.Description, contentDescription = null,
+                tint = if (tab != null) Sky else Muted, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(10.dp))
             Text(
-                if (tab != null) "Include current file (${tab.name}) as context"
+                if (tab != null) "Include ${tab.name} as context"
                 else "No file open — AI has no file context",
-                fontSize = 13.sp, color = Muted
+                fontSize = 13.sp, color = Muted, modifier = Modifier.weight(1f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Switch(
+                checked = includeFile && tab != null,
+                onCheckedChange = { includeFile = it },
+                enabled = tab != null,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color.White,
+                    checkedTrackColor = Teal,
+                    uncheckedThumbColor = Muted,
+                    uncheckedTrackColor = Surface2
+                )
             )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (chat.isEmpty() && !busy) {
+            if (chat.isEmpty() && !busy && !activity.visible) {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(Icons.Filled.Star, contentDescription = null,
-                        tint = Teal, modifier = Modifier.size(52.dp))
-                    Spacer(Modifier.height(12.dp))
-                    Text("Ask your AI to explain, fix or write code.",
-                        color = Muted, textAlign = TextAlign.Center)
+                    Box(
+                        modifier = Modifier.size(84.dp).clip(CircleShape)
+                            .background(AccentBrush),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null,
+                            tint = Color.White, modifier = Modifier.size(42.dp))
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Your AI coding partner", fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(7.dp))
+                    Text("Ask it to explain, fix or write code. You will see every " +
+                        "step live, and the reply streams in as it is written.",
+                        color = Muted, textAlign = TextAlign.Center, fontSize = 14.sp)
+                    Spacer(Modifier.height(8.dp))
                     Text("Your code is only sent to your own provider, only when you ask.",
                         color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
                 }
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(chat) { msg ->
-                    val isUser = msg.role == "user"
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-                    ) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 0.97f),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isUser) Color(0xFF134E4A) else Surface1
-                            ),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    if (isUser) "You" else "AI • ${settings.model}",
-                                    fontSize = 11.sp, color = Teal, fontWeight = FontWeight.Bold
-                                )
-                                Spacer(Modifier.height(5.dp))
-                                Text(
-                                    msg.text,
-                                    fontSize = 14.sp,
-                                    fontFamily = if (!isUser && msg.text.contains("```"))
-                                        FontFamily.Monospace else FontFamily.Default
-                                )
-                                if (!isUser) {
-                                    val code = remember(msg.text) { extractCodeBlock(msg.text) }
-                                    if (code != null) {
-                                        Spacer(Modifier.height(10.dp))
-                                        Row(
-                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Button(
-                                                onClick = { applyConfirm = code },
-                                                enabled = tab != null
-                                            ) {
-                                                Icon(Icons.Filled.Check, null,
-                                                    modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(5.dp))
-                                                Text("Apply to editor")
-                                            }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    if (tab != null) {
-                                                        val sel = tab.value.selection
-                                                        val t = tab.value.text
-                                                        val start = sel.start.coerceIn(0, t.length)
-                                                        val end = sel.end.coerceIn(start, t.length)
-                                                        val newText = t.substring(0, start) + code +
-                                                            t.substring(end)
-                                                        tab.value = TextFieldValue(
-                                                            newText,
-                                                            selection = androidx.compose.ui.text.TextRange(
-                                                                start + code.length
-                                                            )
-                                                        )
-                                                        snack("Inserted into ${tab.name} (unsaved)")
-                                                    }
-                                                },
-                                                enabled = tab != null
-                                            ) { Text("Insert at cursor") }
-                                            OutlinedButton(onClick = {
-                                                clipboard.setText(AnnotatedString(code))
-                                                snack("Code copied")
-                                            }) {
-                                                Icon(Icons.Filled.ContentCopy, null,
-                                                    modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(5.dp))
-                                                Text("Copy code")
-                                            }
-                                        }
-                                        if (tab == null) {
-                                            Spacer(Modifier.height(6.dp))
-                                            Text("Open a file to apply this code.",
-                                                fontSize = 12.sp, color = Muted)
-                                        }
-                                    }
-                                }
+                    if (msg.role == "user") {
+                        Row(modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(0.85f)
+                                    .clip(RoundedCornerShape(
+                                        topStart = 18.dp, topEnd = 18.dp,
+                                        bottomEnd = 4.dp, bottomStart = 18.dp))
+                                    .background(UserBubbleBrush)
+                                    .padding(horizontal = 14.dp, vertical = 11.dp)
+                            ) {
+                                Text("You", fontSize = 11.sp,
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(3.dp))
+                                Text(msg.text, fontSize = 14.sp, color = Color.White)
                             }
                         }
+                    } else {
+                        AssistantBubble(
+                            text = msg.text, model = settings.model,
+                            streaming = false, animMs = animMs, hasTab = tab != null,
+                            onApply = { applyConfirm = it },
+                            onInsert = { code ->
+                                if (tab != null) {
+                                    val sel = tab.value.selection
+                                    val t = tab.value.text
+                                    val start = sel.start.coerceIn(0, t.length)
+                                    val end = sel.end.coerceIn(start, t.length)
+                                    val newText = t.substring(0, start) + code +
+                                        t.substring(end)
+                                    tab.value = TextFieldValue(
+                                        newText,
+                                        selection = androidx.compose.ui.text.TextRange(
+                                            start + code.length
+                                        )
+                                    )
+                                    snack("Inserted into ${tab.name} (unsaved)")
+                                }
+                            },
+                            onCopy = { code ->
+                                clipboard.setText(AnnotatedString(code))
+                                snack("Code copied")
+                            }
+                        )
                     }
                 }
-                if (busy) {
+                if (activity.visible) {
                     item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp), color = Teal, strokeWidth = 2.dp
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text("Thinking…", color = Muted)
-                        }
+                        AiActivityCard(activity, busy, animMs) { cancelAi() }
                     }
                 }
-                item { Spacer(Modifier.height(6.dp)) }
+                if (busy && activity.streamText.isNotEmpty()) {
+                    item {
+                        AssistantBubble(
+                            text = activity.streamText, model = settings.model,
+                            streaming = true, animMs = animMs, hasTab = tab != null,
+                            onApply = {}, onInsert = {},
+                            onCopy = { code ->
+                                clipboard.setText(AnnotatedString(code))
+                                snack("Code copied")
+                            }
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(2.dp)) }
             }
         }
 
         Row(
             modifier = Modifier.fillMaxWidth().background(Surface1)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.Bottom
         ) {
             OutlinedTextField(
                 value = input, onValueChange = { input = it },
                 placeholder = { Text("Ask AI about your code…") },
                 modifier = Modifier.weight(1f),
-                maxLines = 5
+                maxLines = 5,
+                shape = RoundedCornerShape(24.dp)
             )
-            Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = { send(input) },
-                enabled = input.isNotBlank() && !busy,
-                modifier = Modifier.height(52.dp)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+            Spacer(Modifier.width(10.dp))
+            if (busy) {
+                Box(
+                    modifier = Modifier.size(52.dp).clip(CircleShape)
+                        .background(RedSoft.copy(alpha = 0.16f))
+                        .border(1.dp, RedSoft.copy(alpha = 0.55f), CircleShape)
+                        .clickable { cancelAi() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = "Cancel request",
+                        tint = RedSoft, modifier = Modifier.size(24.dp))
+                }
+            } else {
+                val canSend = input.isNotBlank()
+                Box(
+                    modifier = Modifier.size(52.dp).clip(CircleShape)
+                        .background(
+                            if (canSend) AccentBrush
+                            else Brush.linearGradient(listOf(Surface2, Surface2))
+                        )
+                        .clickable(enabled = canSend) { send(input) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send",
+                        tint = if (canSend) Color.White else Muted,
+                        modifier = Modifier.size(23.dp))
+                }
             }
         }
     }
@@ -1318,91 +2024,140 @@ fun SettingsPane(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Your OpenAI-compatible provider",
-            fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconChip(Icons.Filled.AutoAwesome, Teal, size = 46)
+            Spacer(Modifier.width(13.dp))
+            Column {
+                Text("Your AI provider", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("Any OpenAI-compatible endpoint", fontSize = 13.sp, color = Muted)
+            }
+        }
         Text(
             "Works with OpenAI, OpenRouter, Groq, Together, DeepSeek, local Ollama / " +
-                "LM Studio, or any endpoint that speaks the OpenAI chat API.",
+                "LM Studio, or any endpoint that speaks the OpenAI chat API. " +
+                "Replies stream in live, step by step.",
             color = Muted, fontSize = 13.sp
         )
 
-        OutlinedTextField(
-            value = baseUrl, onValueChange = { baseUrl = it },
-            label = { Text("Base URL") },
-            placeholder = { Text("https://api.openai.com/v1") },
-            supportingText = {
-                Text("With or without /v1 both work. Local example: http://192.168.1.10:11434/v1")
-            },
-            singleLine = true, modifier = Modifier.fillMaxWidth()
-        )
-        AnimatedVisibility(baseUrl.isNotBlank()) {
-            Text("Will call: ${AiClient.normalizeBase(baseUrl)}/chat/completions",
-                fontSize = 12.sp, color = Teal, fontFamily = FontFamily.Monospace)
-        }
-
-        OutlinedTextField(
-            value = apiKey, onValueChange = { apiKey = it },
-            label = { Text("API key") },
-            placeholder = { Text("sk-…") },
-            supportingText = {
-                Text("Stored encrypted on this phone only (Android Keystore). Never sent anywhere except your provider.")
-            },
-            singleLine = true,
-            visualTransformation = if (showKey) VisualTransformation.None
-                else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showKey = !showKey }) {
-                    Icon(
-                        if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                        contentDescription = if (showKey) "Hide key" else "Show key"
-                    )
-                }
-            },
+        // Provider card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface1),
+            shape = RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()
-        )
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = model, onValueChange = { model = it },
-                label = { Text("Model") },
-                placeholder = { Text("gpt-4o-mini") },
-                singleLine = true, modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { fetchModels(testOnly = false) }, enabled = !working) {
-                Text("Fetch models")
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Link, contentDescription = null,
+                        tint = Sky, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Text("Connection", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                OutlinedTextField(
+                    value = baseUrl, onValueChange = { baseUrl = it },
+                    label = { Text("Base URL") },
+                    placeholder = { Text("https://api.openai.com/v1") },
+                    supportingText = {
+                        Text("With or without /v1 both work. Local example: http://192.168.1.10:11434/v1")
+                    },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                AnimatedVisibility(baseUrl.isNotBlank()) {
+                    Text("Will call: ${AiClient.normalizeBase(baseUrl)}/chat/completions",
+                        fontSize = 12.sp, color = Teal, fontFamily = FontFamily.Monospace)
+                }
+                OutlinedTextField(
+                    value = apiKey, onValueChange = { apiKey = it },
+                    label = { Text("API key") },
+                    placeholder = { Text("sk-…") },
+                    supportingText = {
+                        Text("Stored encrypted on this phone only (Android Keystore). Never sent anywhere except your provider.")
+                    },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None
+                        else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (showKey) "Hide key" else "Show key"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
             }
         }
-        if (models.isNotEmpty()) {
-            TextButton(onClick = { showModels = true }) {
-                Text("Pick from ${models.size} fetched model(s)")
-            }
-        }
 
-        Column {
-            Text("Temperature: ${String.format("%.2f", temperature)}", fontSize = 14.sp)
-            Slider(
-                value = temperature, onValueChange = { temperature = it },
-                valueRange = 0f..2f, steps = 39
-            )
-            Row(modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Precise", fontSize = 11.sp, color = Muted)
-                Text("Creative", fontSize = 11.sp, color = Muted)
+        // Model card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface1),
+            shape = RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Tune, contentDescription = null,
+                        tint = Violet, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Text("Model", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = model, onValueChange = { model = it },
+                        label = { Text("Model") },
+                        placeholder = { Text("gpt-4o-mini") },
+                        singleLine = true, modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onClick = { fetchModels(testOnly = false) },
+                        enabled = !working, shape = RoundedCornerShape(14.dp)) {
+                        Text("Fetch models")
+                    }
+                }
+                if (models.isNotEmpty()) {
+                    TextButton(onClick = { showModels = true }) {
+                        Text("Pick from ${models.size} fetched model(s)")
+                    }
+                }
+                Column {
+                    Text("Temperature: ${String.format("%.2f", temperature)}", fontSize = 14.sp)
+                    Slider(
+                        value = temperature, onValueChange = { temperature = it },
+                        valueRange = 0f..2f, steps = 39
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Precise", fontSize = 11.sp, color = Muted)
+                        Text("Creative", fontSize = 11.sp, color = Muted)
+                    }
+                }
             }
         }
 
         status?.let {
             Card(colors = CardDefaults.cardColors(containerColor = Surface2),
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
                 modifier = Modifier.fillMaxWidth()) {
-                Row(modifier = Modifier.padding(12.dp),
+                Row(modifier = Modifier.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (working) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp),
                             color = Teal, strokeWidth = 2.dp)
                         Spacer(Modifier.width(10.dp))
                     } else {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = Teal)
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Teal)
                         Spacer(Modifier.width(10.dp))
                     }
                     Text(it, fontSize = 13.sp)
@@ -1411,18 +2166,13 @@ fun SettingsPane(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
-                onClick = { onSaved(current()) },
-                modifier = Modifier.weight(1f).height(50.dp)
-            ) {
-                Icon(Icons.Filled.Save, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Save settings")
-            }
+            GradientButton("Save settings", Icons.Filled.Save,
+                modifier = Modifier.weight(1f)) { onSaved(current()) }
             OutlinedButton(
                 onClick = { fetchModels(testOnly = true) },
                 enabled = !working,
-                modifier = Modifier.weight(1f).height(50.dp)
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Icon(Icons.Filled.PlayArrow, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
@@ -1431,10 +2181,17 @@ fun SettingsPane(
         }
 
         Card(colors = CardDefaults.cardColors(containerColor = Surface1),
+            shape = RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Privacy", fontWeight = FontWeight.Bold)
+            Column(modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Lock, contentDescription = null,
+                        tint = Teal, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Text("Privacy", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
                 Text(
                     "• Your API key stays on this device, encrypted.\n" +
                         "• Code is sent only to the provider above, only when you ask the AI.\n" +

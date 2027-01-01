@@ -14,8 +14,8 @@ android {
         // Services: one universal APK for 32/64-bit ARM and x86 devices.
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
