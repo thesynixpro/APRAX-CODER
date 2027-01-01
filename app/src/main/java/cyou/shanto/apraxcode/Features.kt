@@ -112,6 +112,16 @@ object ChatStore {
                     .put("text", m.text)
                     .put("reasoning", m.reasoning)
                     .put("thinkingMs", m.thinkingMs)
+                    .put("notes", JSONArray().apply {
+                        m.notes.forEach { n ->
+                            put(JSONObject()
+                                .put("label", n.label)
+                                .put("path", n.path)
+                                .put("documentId", n.documentId)
+                                .put("uri", n.uri)
+                                .put("name", n.name))
+                        }
+                    })
             )
         }
         return arr
@@ -129,7 +139,19 @@ object ChatStore {
                 role = if (role == "user") "user" else "assistant",
                 text = text,
                 reasoning = o.optString("reasoning", ""),
-                thinkingMs = o.optLong("thinkingMs", 0L)
+                thinkingMs = o.optLong("thinkingMs", 0L),
+                notes = buildList {
+                    val na = o.optJSONArray("notes")
+                    if (na != null) for (j in 0 until na.length()) {
+                        val no = na.optJSONObject(j) ?: continue
+                        add(AgentNote(
+                            no.optString("label", ""),
+                            no.optString("path", ""),
+                            no.optString("documentId", ""),
+                            no.optString("uri", ""),
+                            no.optString("name", "")))
+                    }
+                }
             )
         }
         return out

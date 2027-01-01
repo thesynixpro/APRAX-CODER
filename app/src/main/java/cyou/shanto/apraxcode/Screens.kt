@@ -1251,7 +1251,7 @@ fun SkillsMcpScreen(
             Text(
                 "Connect remote MCP (Model Context Protocol) servers. " +
                     "Their tools are offered to your model in chat and " +
-                    "each call shows live in the timeline. Local stdio " +
+                    "each call shows as a note in chat. Local stdio " +
                     "servers are not supported on Android.",
                 fontSize = 13.sp, color = Muted)
             McpPresets.forEach { preset ->

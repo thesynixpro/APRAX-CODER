@@ -551,9 +551,6 @@ class AiActivityState {
     var stage by mutableStateOf(0)
     var contextLabel by mutableStateOf("")
     var connectLabel by mutableStateOf("")
-    var fallbackNote by mutableStateOf<String?>(null)
-    var errorText by mutableStateOf<String?>(null)
-    var summary by mutableStateOf<String?>(null)
     var streamText by mutableStateOf("")
     var thinkingText by mutableStateOf("")
     var thinkingChars by mutableStateOf(0)
@@ -563,20 +560,13 @@ class AiActivityState {
     var startedAt by mutableStateOf(0L)
     var elapsedMs by mutableStateOf(0L)
     var failedStage by mutableStateOf(2)
-    /** Note shown when API-key rotation switches keys mid-request. */
-    var keyNote by mutableStateOf<String?>(null)
-    /** Live MCP tool calls for this request. */
-    val toolEvents = mutableStateListOf<ToolEventState>()
+    /** Compact inline notes (key rotation, fallback, MCP + file actions). */
+    val notes = mutableStateListOf<AgentNote>()
+    fun addNote(label: String) {
+        if (notes.none { it.label == label }) notes.add(AgentNote(label))
+    }
     var call: AiStreamCall? = null
     var job: Job? = null
-}
-
-/** One MCP tool call in the live timeline. Status: 0 running, 1 done, 2 error. */
-class ToolEventState(
-    val serverName: String, val toolName: String, val argsSummary: String
-) {
-    var status by mutableStateOf(0)
-    var detail by mutableStateOf("")
 }
 
 // Agent-first navigation: the AI session is the home screen, the file
@@ -609,6 +599,17 @@ class TabState(val uri: Uri, val documentId: String, name: String, initial: Stri
     private fun refreshHistoryFlags() {
         canUndo = undoStack.isNotEmpty()
         canRedo = redoStack.isNotEmpty()
+    }
+
+    /** Reload after the AI agent edited this file on disk. */
+    fun reloadFromDisk(text: String) {
+        val sel = value.selection
+        value = TextFieldValue(
+            text,
+            selection = TextRange(
+                sel.start.coerceIn(0, text.length),
+                sel.end.coerceIn(0, text.length)))
+        savedText = text
     }
 
     /** Single entry point for every text change (typing, find/replace,
@@ -661,7 +662,8 @@ class TabState(val uri: Uri, val documentId: String, name: String, initial: Stri
 
 data class ChatMsg(
     val role: String, val text: String,
-    val reasoning: String = "", val thinkingMs: Long = 0L
+    val reasoning: String = "", val thinkingMs: Long = 0L,
+    val notes: List<AgentNote> = emptyList()
 )
 
 /**
@@ -926,6 +928,37 @@ fun AppRoot() {
         }
     }
 
+    /** AI agent created/edited files: refresh list, reload open tabs. */
+    fun onAgentFilesChanged(actions: List<AgentNote>) {
+        refreshFiles()
+        val affected = actions.filter { it.documentId.isNotBlank() }
+        if (affected.isEmpty()) return
+        scope.launch {
+            for (action in affected) {
+                val tab = tabs.firstOrNull {
+                    it.documentId == action.documentId
+                } ?: continue
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        SafRepo.readText(
+                            resolver,
+                            DocNode(action.documentId, action.name,
+                                SafRepo.mimeForName(action.name), -1L,
+                                Uri.parse(action.uri)))
+                    }
+                    if (text != tab.value.text) tab.reloadFromDisk(text)
+                } catch (e: Exception) { /* file may be deleted */ }
+            }
+        }
+    }
+
+    fun openAgentNote(note: AgentNote) {
+        if (note.documentId.isBlank() || note.uri.isBlank()) return
+        openFile(DocNode(
+            note.documentId, note.name.ifBlank { "file" },
+            SafRepo.mimeForName(note.name), -1L, Uri.parse(note.uri)))
+    }
+
     BackHandler(enabled = stack.size > 1 && screen == Screen.Files) {
         stack.removeAt(stack.lastIndex)
     }
@@ -1130,6 +1163,8 @@ fun AppRoot() {
                             },
                             chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                             rootUri = rootUri,
+                            onAgentFilesChanged = { onAgentFilesChanged(it) },
+                            onOpenAgentNote = { openAgentNote(it) },
                             onAiBusy = { aiBusy = it },
                             goSettings = { screen = Screen.Settings },
                             goBrowser = { screen = Screen.Browser },
@@ -1215,6 +1250,8 @@ fun AppRoot() {
                                 },
                                 chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                             rootUri = rootUri,
+                                onAgentFilesChanged = { onAgentFilesChanged(it) },
+                                onOpenAgentNote = { openAgentNote(it) },
                                 onAiBusy = { aiBusy = it },
                                 goSettings = { screen = Screen.Settings },
                                 goBrowser = { screen = Screen.Browser },
@@ -1265,6 +1302,8 @@ fun ContentPane(
     onEditorSettingsChange: (EditorSettings) -> Unit = {},
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
     aiActivity: AiActivityState, rootUri: Uri? = null,
+    onAgentFilesChanged: (List<AgentNote>) -> Unit = {},
+    onOpenAgentNote: (AgentNote) -> Unit = {},
     goSettings: () -> Unit, goFiles: () -> Unit,
     goBrowser: () -> Unit = {},
     snack: (String) -> Unit, onError: (String) -> Unit
@@ -1297,6 +1336,8 @@ fun ContentPane(
                 customCommands = customCommands,
                 projectCommands = projectCommands,
                 rootName = rootName, rootUri = rootUri,
+                onAgentFilesChanged = onAgentFilesChanged,
+                onOpenAgentNote = onOpenAgentNote,
                 onPickProjectFolder = onPickProjectFolder,
                 goEditor = goEditor,
                 goBrowser = goBrowser,
@@ -3019,182 +3060,6 @@ fun StepRow(state: Int, title: String, detail: String, animMs: Int, last: Boolea
     }
 }
 
-@Composable
-fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCancel: () -> Unit) {
-    val stage = activity.stage
-    fun stepState(index: Int): Int = when {
-        stage == 4 -> 2
-        stage == 5 -> when {
-            index < activity.failedStage -> 2
-            index == activity.failedStage -> 3
-            else -> 0
-        }
-        stage == 6 -> when {
-            index < activity.failedStage -> 2
-            index == activity.failedStage -> 4
-            else -> 0
-        }
-        index < stage -> 2
-        index == stage -> 1
-        else -> 0
-    }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Surface1),
-        shape = RoundedCornerShape(20.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconChip(Icons.Filled.Bolt, Teal, size = 34)
-                Spacer(Modifier.width(10.dp))
-                Text("AI activity", fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                    modifier = Modifier.weight(1f))
-                Box(
-                    modifier = Modifier.clip(RoundedCornerShape(50))
-                        .background(Surface2)
-                        .border(1.dp, CardBorder, RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Schedule, contentDescription = null,
-                            tint = Muted, modifier = Modifier.size(13.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text(formatElapsed(activity.elapsedMs), fontSize = 12.sp,
-                            color = Muted, fontFamily = FontFamily.Monospace)
-                    }
-                }
-                if (busy) {
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(RedSoft.copy(alpha = 0.14f))
-                            .border(1.dp, RedSoft.copy(alpha = 0.45f), RoundedCornerShape(50))
-                            .clickable { onCancel() }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Stop, contentDescription = "Cancel",
-                                tint = RedSoft, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Cancel", color = RedSoft, fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            StepRow(stepState(0), "Preparing context", activity.contextLabel, animMs)
-            StepRow(stepState(1), "Connecting", activity.connectLabel, animMs)
-            StepRow(stepState(2), "Waiting for first token",
-                when {
-                    activity.thinkingChars > 0 ->
-                        "Model is thinking \u2022 ${formatCount(activity.thinkingChars)} chars \u2014 live below"
-                    stage == 2 -> "Model is thinking"
-                    else -> ""
-                }, animMs)
-            StepRow(stepState(3), "Receiving response",
-                if (activity.receivedChars > 0)
-                    "${formatCount(activity.receivedChars)} chars received"
-                else "Tokens will stream in live below", animMs)
-            StepRow(
-                stepState(4),
-                when (stage) {
-                    4 -> "Done"
-                    5 -> "Failed"
-                    6 -> "Cancelled"
-                    else -> "Finishing"
-                },
-                activity.summary ?: "", animMs, last = true
-            )
-            activity.fallbackNote?.let { note ->
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(Amber.copy(alpha = 0.10f))
-                        .border(1.dp, Amber.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.Warning, contentDescription = null,
-                        tint = Amber, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(note, fontSize = 12.sp, color = TextMain)
-                }
-            }
-            activity.keyNote?.let { note ->
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(Teal.copy(alpha = 0.10f))
-                        .border(1.dp, Teal.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        .padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Filled.SwapHoriz, contentDescription = null,
-                        tint = Teal, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(note, fontSize = 12.sp, color = TextMain)
-                }
-            }
-            if (activity.toolEvents.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text("MCP tool calls", fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold, color = Muted)
-                Spacer(Modifier.height(6.dp))
-                activity.toolEvents.forEach { event ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth()
-                            .padding(vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        when (event.status) {
-                            1 -> Icon(Icons.Filled.CheckCircle,
-                                contentDescription = null, tint = Teal,
-                                modifier = Modifier.size(17.dp))
-                            2 -> Icon(Icons.Filled.Warning,
-                                contentDescription = null, tint = RedSoft,
-                                modifier = Modifier.size(17.dp))
-                            else -> CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                color = Sky, strokeWidth = 2.dp)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "${event.serverName} \u2022 ${event.toolName}",
-                                fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                                color = TextMain, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
-                            val sub = listOf(event.argsSummary, event.detail)
-                                .filter { it.isNotBlank() }.joinToString(" \u2022 ")
-                            if (sub.isNotBlank()) {
-                                Text(sub, fontSize = 11.sp, color = Muted,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        Text(
-                            when (event.status) {
-                                1 -> "done"; 2 -> "error"; else -> "running"
-                            },
-                            fontSize = 11.sp,
-                            color = when (event.status) {
-                                1 -> Teal; 2 -> RedSoft; else -> Sky
-                            },
-                            fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            activity.errorText?.let { err ->
-                Spacer(Modifier.height(10.dp))
-                Text(err, fontSize = 13.sp, color = RedSoft)
-            }
-        }
-    }
-}
-
-
 /**
  * Live / saved model reasoning. While streaming it stays expanded and
  * auto-scrolls; afterwards it collapses to a one-line summary that can be
@@ -3460,11 +3325,43 @@ fun CodeBlockCard(code: String, lang: String, onCopy: (String) -> Unit) {
     }
 }
 
+/** Compact one-line result of an automatic agent action. */
+@Composable
+fun AgentNoteLine(note: AgentNote, onOpen: (AgentNote) -> Unit) {
+    val openable = note.documentId.isNotBlank() && note.uri.isNotBlank()
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.padding(start = 43.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Teal.copy(alpha = 0.10f))
+            .then(
+                if (openable) Modifier.clickable { onOpen(note) }
+                else Modifier)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Icon(
+            if (openable) Icons.Filled.Description
+            else Icons.Filled.Check,
+            contentDescription = null, tint = Teal,
+            modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(note.label, fontSize = 12.sp, color = TextMain,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (openable) {
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Filled.ChevronRight, contentDescription = "Open file",
+                tint = Muted, modifier = Modifier.size(15.dp))
+        }
+    }
+}
+
 @Composable
 fun AssistantBubble(
     text: String, model: String, streaming: Boolean, animMs: Int,
     hasTab: Boolean,
     reasoning: String = "", thinkingMs: Long = 0L, showThinking: Boolean = true,
+    notes: List<AgentNote> = emptyList(),
+    onOpenNote: (AgentNote) -> Unit = {},
     onApply: (String) -> Unit, onInsert: (String) -> Unit, onCopy: (String) -> Unit
 ) {
     Row(modifier = Modifier.fillMaxWidth()) {
@@ -3516,6 +3413,36 @@ fun AssistantBubble(
                         MarkdownText(text, onCopy)
                         if (streaming) {
                             Text("▍", color = Teal, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+            if (notes.isNotEmpty()) {
+                Spacer(Modifier.height(7.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    notes.forEach { note ->
+                        // Notes inside the bubble align with its content.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Teal.copy(alpha = 0.10f))
+                                .then(
+                                    if (note.documentId.isNotBlank())
+                                        Modifier.clickable { onOpenNote(note) }
+                                    else Modifier)
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                if (note.documentId.isNotBlank())
+                                    Icons.Filled.Description
+                                else Icons.Filled.Check,
+                                contentDescription = null, tint = Teal,
+                                modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(note.label, fontSize = 12.sp,
+                                color = TextMain, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -3884,6 +3811,8 @@ fun AiPane(
     projectCommands: List<CustomCommand> = emptyList(),
     rootName: String = "Folder",
     rootUri: Uri? = null,
+    onAgentFilesChanged: (List<AgentNote>) -> Unit = {},
+    onOpenAgentNote: (AgentNote) -> Unit = {},
     onPickProjectFolder: () -> Unit = {},
     goEditor: () -> Unit = {},
     goBrowser: () -> Unit = {},
@@ -3981,9 +3910,8 @@ fun AiPane(
     }
 
     val showAgentHome = chat.isEmpty() && !busy && !activity.visible
-    val itemCount = chat.size + (if (activity.visible) 1 else 0) +
-        (if (busy && (activity.streamText.isNotEmpty() ||
-            activity.thinkingText.isNotEmpty())) 1 else 0) +
+    val itemCount = chat.size +
+        (if (busy) 1 else 0) +
         (if (showAgentHome) 1 else 0) + 1
     LaunchedEffect(chat.size, activity.stage, activity.streamText.length / 600,
         activity.thinkingText.length / 600) {
@@ -4061,11 +3989,7 @@ fun AiPane(
             .substringAfter("://").substringBefore("/")
         activity.connectLabel = listOf(host, settings.model)
             .filter { it.isNotBlank() }.joinToString(" • ")
-        activity.fallbackNote = null
-        activity.keyNote = null
-        activity.toolEvents.clear()
-        activity.errorText = null
-        activity.summary = null
+        activity.notes.clear()
         activity.streamText = ""
         activity.thinkingText = ""
         activity.thinkingChars = 0
@@ -4080,9 +4004,6 @@ fun AiPane(
             activity.failedStage = activity.stage.coerceIn(0, 3)
             activity.stage = 6
             activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
-            activity.summary = "Cancelled after ${formatElapsed(activity.elapsedMs)}" +
-                if (activity.receivedChars > 0)
-                    " • ${formatCount(activity.receivedChars)} chars received" else ""
             val partial = activity.streamText
             val partialThinking = activity.thinkingText
             if (activity.thinkingStartedAt > 0 && activity.thinkingMs == 0L) {
@@ -4095,11 +4016,13 @@ fun AiPane(
                     if (partial.isNotBlank()) partial + "\n\n[Cancelled by you]"
                     else "[Cancelled by you]",
                     reasoning = partialThinking,
-                    thinkingMs = activity.thinkingMs
+                    thinkingMs = activity.thinkingMs,
+                    notes = activity.notes.toList()
                 ))
             }
             activity.streamText = ""
             activity.thinkingText = ""
+            activity.visible = false
         }
 
         val job = scope.launch {
@@ -4114,10 +4037,14 @@ fun AiPane(
                         append("```\n").append(capped).append("\n```")
                     }
                 }
-                val system = "You are a senior coding assistant inside a mobile code editor. " +
-                    "Be concise and practical. When you provide code, put the complete " +
-                    "code in a single fenced code block so the user can apply it to the " +
-                    "editor with one tap. Explain briefly outside the code block."
+                val system = AGENT_SYSTEM_PROMPT +
+                    " Project folder: $rootName." +
+                    if (rootUri == null)
+                        " No project folder is selected yet, so file " +
+                        "actions will fail until the user picks one."
+                    else ""
+                val fileTools = AgentFileTools(
+                    context.contentResolver, rootUri)
                 activity.stage = 1
                 val call = AiStreamCall()
                 activity.call = call
@@ -4149,7 +4076,7 @@ fun AiPane(
                         onSettingsChanged(liveSettings)
                     }
                 }
-                fun keyEvent(note: String) { activity.keyNote = note }
+                fun keyEvent(note: String) { activity.addNote(note) }
                 fun pushThinkingUi() {
                     activity.thinkingText = synchronized(thinkSb) { thinkSb.toString() }
                     activity.thinkingChars = thinkSb.length
@@ -4202,9 +4129,8 @@ fun AiPane(
                 } catch (e: StreamUnavailableException) {
                     if (call.cancelled) throw CancellationException()
                     usedFallback = true
-                    activity.fallbackNote =
-                        "Streaming unavailable (${e.message ?: "provider error"}). " +
-                            "Retrying without streaming — the full reply will appear at once."
+                    activity.addNote(
+                        "Streaming unavailable — retrying without streaming")
                     activity.stage = 2
                     synchronized(sb) { sb.setLength(0) }
                     activity.streamText = ""
@@ -4274,10 +4200,8 @@ fun AiPane(
                         currentProviderId = entry.providerId
                         if (index > 0) {
                             modelFallbackUsed = true
-                            activity.fallbackNote =
-                                "Limit or error on previous provider " +
-                                "(${lastError?.message ?: "failed"}). " +
-                                "Auto-switched to ${entry.label}."
+                            activity.addNote(
+                                "Auto-switched to ${entry.label}")
                             activity.stage = 2
                             synchronized(sb) { sb.setLength(0) }
                             synchronized(thinkSb) { thinkSb.setLength(0) }
@@ -4301,16 +4225,17 @@ fun AiPane(
                 }
 
                 /**
-                 * MCP agent loop: discover enabled servers' tools, offer
-                 * them to the provider as functions, execute tool calls,
-                 * feed results back, up to 8 rounds. Returns null when
-                 * no MCP tools are available (plain chat continues).
+                 * Agent tool loop: local file tools (when a project
+                 * folder is selected) plus enabled MCP servers' tools,
+                 * offered as functions; tool calls execute automatically
+                 * and results feed back, up to 8 rounds. Returns null
+                 * when no tools are available (plain chat continues).
                  */
                 suspend fun mcpAttempt(): AiReply? {
                     val enabled = mcpServers.filter {
                         it.enabled && it.url.isNotBlank()
                     }
-                    if (enabled.isEmpty()) return null
+                    if (enabled.isEmpty() && rootUri == null) return null
                     activity.stage = 1
                     val sessions = mutableMapOf<String, McpSession>()
                     val discovered = mutableListOf<McpTool>()
@@ -4330,23 +4255,29 @@ fun AiPane(
                             }
                         }
                     }
-                    if (discovered.isEmpty()) {
-                        activity.fallbackNote =
-                            "MCP: no tools available" +
-                                (if (failures.isNotEmpty())
-                                    " (${failures.joinToString("; ")})" else "") +
-                                ". Continuing as plain chat."
+                    if (discovered.isEmpty() && rootUri == null) {
+                        if (failures.isNotEmpty()) {
+                            activity.addNote(
+                                "MCP unavailable: " +
+                                    failures.joinToString("; "))
+                        }
                         return null
                     }
-                    mcpUsed = true
+                    mcpUsed = discovered.isNotEmpty()
                     if (failures.isNotEmpty()) {
-                        activity.fallbackNote =
+                        activity.addNote(
                             "MCP server(s) unavailable: " +
-                                failures.joinToString("; ")
+                                failures.joinToString("; "))
                     }
                     // OpenAI function names: [a-zA-Z0-9_-]{1,64}.
                     val byFunctionName = mutableMapOf<String, McpTool>()
                     val toolsJson = JSONArray()
+                    if (rootUri != null) {
+                        val defs = AgentFileTools.definitions()
+                        for (i in 0 until defs.length()) {
+                            toolsJson.put(defs.optJSONObject(i))
+                        }
+                    }
                     discovered.forEachIndexed { idx, tool ->
                         val safe = tool.name.replace(
                             Regex("[^A-Za-z0-9_-]"), "_").take(48)
@@ -4378,9 +4309,10 @@ fun AiPane(
                     }
                     val messages = JSONArray().apply {
                         put(JSONObject().put("role", "system").put("content",
-                            system + " You can call the provided MCP tools " +
-                                "when they help answer. Prefer tools over " +
-                                "guessing for live or external data."))
+                            system + " Use the file tools to create and " +
+                                "edit files directly whenever the user " +
+                                "asks for code changes. MCP tools, when " +
+                                "present, help with live/external data."))
                         put(JSONObject().put("role", "user")
                             .put("content", userContent))
                     }
@@ -4421,7 +4353,7 @@ fun AiPane(
                         }
                         if (round == 8) {
                             throw IllegalStateException(
-                                "MCP tool round limit (8) reached without " +
+                                "Tool round limit (8) reached without " +
                                     "a final answer. Try a narrower request.")
                         }
                         messages.put(message)
@@ -4432,39 +4364,52 @@ fun AiPane(
                             val fnName = fn?.optString("name") ?: ""
                             val argsRaw = fn?.optString("arguments") ?: "{}"
                             val tool = byFunctionName[fnName]
-                            val event = ToolEventState(
-                                tool?.serverName ?: "MCP",
-                                tool?.name ?: fnName,
-                                argsRaw.replace("\n", " ").take(120))
-                            activity.toolEvents.add(event)
+                            val args = try {
+                                if (argsRaw.isBlank()) JSONObject()
+                                else JSONObject(argsRaw)
+                            } catch (e: Exception) { JSONObject() }
                             val resultText: String = try {
-                                if (tool == null) {
-                                    throw IllegalStateException(
+                                when {
+                                    fnName in AgentFileTools.TOOL_NAMES -> {
+                                        val before = fileTools.actions.size
+                                        val out = withContext(Dispatchers.IO) {
+                                            fileTools.execute(fnName, args)
+                                        }
+                                        // Compact result lines in chat;
+                                        // read/list stay silent.
+                                        val fresh = fileTools.actions
+                                            .drop(before)
+                                        activity.notes.addAll(fresh)
+                                        if (fresh.isNotEmpty()) {
+                                            onAgentFilesChanged(fresh)
+                                        }
+                                        out.take(8000)
+                                    }
+                                    tool != null -> {
+                                        val out = withContext(Dispatchers.IO) {
+                                            val session = sessions[tool.serverId]
+                                                ?: McpSession(
+                                                    enabled.first {
+                                                        it.id == tool.serverId
+                                                    }, call).also {
+                                                    sessions[tool.serverId] = it
+                                                }
+                                            session.callTool(tool.name, args)
+                                        }
+                                        mcpToolsUsed++
+                                        activity.addNote(
+                                            "${tool.serverName} \u2022 " +
+                                                "${tool.name} done")
+                                        out.take(8000)
+                                    }
+                                    else -> throw IllegalStateException(
                                         "Unknown tool: $fnName")
                                 }
-                                val args = try {
-                                    if (argsRaw.isBlank()) JSONObject()
-                                    else JSONObject(argsRaw)
-                                } catch (e: Exception) { JSONObject() }
-                                val out = withContext(Dispatchers.IO) {
-                                    val session = sessions[tool.serverId]
-                                        ?: McpSession(
-                                            enabled.first { it.id == tool.serverId },
-                                            call).also {
-                                                sessions[tool.serverId] = it
-                                            }
-                                    session.callTool(tool.name, args)
-                                }
-                                event.status = 1
-                                event.detail =
-                                    "${formatCount(out.length)} chars returned"
-                                mcpToolsUsed++
-                                out.take(8000)
                             } catch (e: Exception) {
                                 if (call.cancelled) throw e
-                                event.status = 2
-                                event.detail = (e.message
-                                    ?: e.javaClass.simpleName).take(160)
+                                activity.addNote(
+                                    "$fnName failed: " + (e.message
+                                        ?: e.javaClass.simpleName).take(120))
                                 "Error: " + (e.message
                                     ?: e.javaClass.simpleName)
                             }
@@ -4476,21 +4421,22 @@ fun AiPane(
                         }
                         round++
                     }
-                    throw IllegalStateException("MCP tool loop ended unexpectedly.")
+                    throw IllegalStateException("Tool loop ended unexpectedly.")
                 }
 
                 val reply: AiReply = try {
                     mcpAttempt() ?: plainAttempt()
                 } catch (e: ProviderHttpException) {
                     // Provider/model rejects tools: fall back to plain
-                    // chat (only before any tool actually ran).
+                    // chat + aprax action blocks (only before any tool
+                    // actually ran).
                     if ((e.code == 400 || e.code == 422) &&
-                        mcpToolsUsed == 0 && !call.cancelled
+                        mcpToolsUsed == 0 &&
+                        fileTools.actions.isEmpty() && !call.cancelled
                     ) {
-                        activity.fallbackNote =
-                            "This provider/model rejected MCP tools " +
-                                "(HTTP ${e.code}). Continuing as plain chat."
-                        activity.toolEvents.clear()
+                        activity.addNote(
+                            "Tools not supported by this model — " +
+                                "using action blocks instead")
                         plainAttempt()
                     } else throw e
                 }
@@ -4508,54 +4454,59 @@ fun AiPane(
                     activity.thinkingStartedAt = activity.startedAt
                 }
                 pushThinkingUi()
-                if (reply.text.isBlank()) {
+                // Fallback protocol: execute aprax-file / aprax-edit
+                // blocks automatically, hide the raw blocks.
+                val (cleanedText, blockActions) = parseApraxBlocks(reply.text)
+                if (blockActions.isNotEmpty()) {
+                    val fresh = withContext(Dispatchers.IO) {
+                        executeApraxBlocks(fileTools, blockActions)
+                    }
+                    activity.notes.addAll(fresh)
+                    if (fresh.isNotEmpty()) onAgentFilesChanged(fresh)
+                }
+                val finalText = cleanedText.ifBlank {
+                    if (fileTools.actions.isNotEmpty()) "Done."
+                    else reply.text
+                }
+                if (finalText.isBlank()) {
                     throw IllegalStateException(
                         "The provider sent thinking but no answer text. " +
                             "Try again or pick another model.")
                 }
-                activity.streamText = reply.text
-                activity.receivedChars = reply.text.length
                 activity.stage = 4
                 activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
                 if (activity.thinkingStartedAt > 0 && activity.thinkingMs == 0L) {
                     activity.thinkingMs =
                         System.currentTimeMillis() - activity.thinkingStartedAt
                 }
-                activity.summary = "Done in ${formatElapsed(activity.elapsedMs)}" +
-                    " • ${formatCount(reply.text.length)} chars" +
-                    (if (mcpUsed) " • via MCP tools"
-                     else if (usedFallback) " • non-streaming"
-                     else " • streamed live") +
-                    (if (modelFallbackUsed)
-                        " • auto-switched provider/model" else "") +
-                    if (mcpToolsUsed > 0)
-                        " • $mcpToolsUsed MCP tool call(s)" else ""
                 chat.add(ChatMsg(
-                    "assistant", reply.text,
+                    "assistant", finalText,
                     reasoning = synchronized(thinkSb) { thinkSb.toString() },
-                    thinkingMs = activity.thinkingMs
+                    thinkingMs = activity.thinkingMs,
+                    notes = activity.notes.toList()
                 ))
                 activity.streamText = ""
                 activity.thinkingText = ""
+                activity.visible = false
             } catch (e: CancellationException) {
                 markCancelled()
                 throw e
             } catch (e: InterruptedException) {
                 if (activity.call?.cancelled == true) markCancelled()
                 else {
-                    activity.failedStage = activity.stage.coerceIn(0, 3)
                     activity.stage = 5
-                    activity.errorText = e.message ?: "Interrupted"
+                    activity.visible = false
+                    chat.add(ChatMsg(
+                        "assistant",
+                        "Interrupted: ${e.message ?: "unknown"}",
+                        notes = activity.notes.toList()))
                 }
             } catch (e: Exception) {
                 if (activity.call?.cancelled == true) {
                     markCancelled()
                 } else {
-                    activity.failedStage = activity.stage.coerceIn(0, 3)
                     activity.stage = 5
                     activity.elapsedMs = System.currentTimeMillis() - activity.startedAt
-                    activity.summary = "Failed after ${formatElapsed(activity.elapsedMs)}"
-                    activity.errorText = e.message ?: e.javaClass.simpleName
                     val partial = activity.streamText
                     val partialThinking = activity.thinkingText
                     if (activity.thinkingStartedAt > 0 &&
@@ -4568,7 +4519,8 @@ fun AiPane(
                             "assistant",
                             partial.ifBlank { "[No answer received]" },
                             reasoning = partialThinking,
-                            thinkingMs = activity.thinkingMs
+                            thinkingMs = activity.thinkingMs,
+                            notes = activity.notes.toList()
                         ))
                         activity.streamText = ""
                         activity.thinkingText = ""
@@ -4578,9 +4530,13 @@ fun AiPane(
                             "assistant",
                             "Could not get a reply from your provider.\n\n" +
                                 (e.message ?: e.javaClass.simpleName) +
-                                "\n\nCheck Settings: base URL, API key and model name."
+                                "\n\nCheck Settings: base URL, API key and model name.",
+                            notes = if (partial.isBlank() &&
+                                partialThinking.isBlank())
+                                activity.notes.toList() else emptyList()
                         )
                     )
+                    activity.visible = false
                 }
             } finally {
                 onBusy(false)
@@ -4889,9 +4845,9 @@ fun AiPane(
                                 }
                             }
                             Text(
-                                "Replies stream in live with every step " +
-                                    "shown. Your code is sent only to " +
-                                    "your own provider, only when you ask.",
+                                "The agent creates and edits files in " +
+                                    "your project automatically. Your " +
+                                    "code is sent only to your own provider.",
                                 color = Muted, fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(
@@ -4924,6 +4880,8 @@ fun AiPane(
                             streaming = false, animMs = animMs, hasTab = tab != null,
                             reasoning = msg.reasoning, thinkingMs = msg.thinkingMs,
                             showThinking = showThinking,
+                            notes = msg.notes,
+                            onOpenNote = onOpenAgentNote,
                             onApply = { applyConfirm = it },
                             onInsert = { code ->
                                 if (tab != null) {
@@ -4949,26 +4907,49 @@ fun AiPane(
                         )
                     }
                 }
-                if (activity.visible) {
+                if (busy) {
                     item {
-                        AiActivityCard(activity, busy, animMs) { cancelAi() }
-                    }
-                }
-                if (busy && (activity.streamText.isNotEmpty() ||
-                        activity.thinkingText.isNotEmpty())) {
-                    item {
-                        AssistantBubble(
-                            text = activity.streamText, model = settings.model,
-                            streaming = true, animMs = animMs, hasTab = tab != null,
-                            reasoning = activity.thinkingText,
-                            thinkingMs = activity.thinkingMs,
-                            showThinking = showThinking,
-                            onApply = {}, onInsert = {},
-                            onCopy = { code ->
-                                clipboard.setText(AnnotatedString(code))
-                                snack("Code copied")
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (activity.streamText.isNotEmpty() ||
+                                activity.thinkingText.isNotEmpty()) {
+                                AssistantBubble(
+                                    text = activity.streamText,
+                                    model = settings.model,
+                                    streaming = true, animMs = animMs,
+                                    hasTab = tab != null,
+                                    reasoning = activity.thinkingText,
+                                    thinkingMs = activity.thinkingMs,
+                                    showThinking = showThinking,
+                                    notes = activity.notes.toList(),
+                                    onOpenNote = onOpenAgentNote,
+                                    onApply = {}, onInsert = {},
+                                    onCopy = { code ->
+                                        clipboard.setText(
+                                            AnnotatedString(code))
+                                        snack("Code copied")
+                                    }
+                                )
+                            } else {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically,
+                                    modifier = Modifier.padding(
+                                        start = 43.dp, top = 2.dp)
+                                ) {
+                                    TypingDots(animMs)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Working\u2026 " +
+                                            formatElapsed(activity.elapsedMs),
+                                        fontSize = 12.sp, color = Muted)
+                                }
+                                activity.notes.forEach { note ->
+                                    AgentNoteLine(note, onOpenAgentNote)
+                                }
                             }
-                        )
+                        }
                     }
                 }
                 item { Spacer(Modifier.height(2.dp)) }
@@ -6199,7 +6180,7 @@ fun SettingsPane(
         Text(
             "Connect remote MCP (Model Context Protocol) servers over " +
                 "HTTP. Their tools are offered to your model during chat; " +
-                "each tool call shows live in the AI activity timeline. " +
+                "each tool call shows as a note in chat. " +
                 "Local stdio servers are not supported on Android.",
             color = Muted, fontSize = 13.sp
         )
