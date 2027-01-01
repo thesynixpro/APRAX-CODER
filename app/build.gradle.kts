@@ -50,7 +50,7 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 11
-        versionName = if (ciRunNumber != null) "1.10.$ciRunNumber" else "1.10"
+        versionName = if (ciRunNumber != null) "1.11.$ciRunNumber" else "1.11"
     }
 
     buildTypes {

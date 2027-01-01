@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
@@ -876,7 +877,11 @@ fun BrowserPane(
                     .padding(horizontal = 18.dp, vertical = 2.dp)
             )
         }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier.fillMaxWidth().weight(
+                if (!controller.devTools.open) 1f
+                else if (controller.devTools.expanded) 0.22f else 0.45f)
+        ) {
             AndroidView(
                 factory = { ctx -> controller.ensure(ctx) },
                 modifier = Modifier.fillMaxSize()
@@ -960,6 +965,14 @@ fun BrowserPane(
                 }
             }
         }
+        if (controller.devTools.open) {
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(
+                    if (controller.devTools.expanded) 0.78f else 0.55f)
+            ) {
+                DevToolsPanel(controller)
+            }
+        }
         HorizontalDivider(color = borderC.copy(alpha = 0.6f))
         Row(
             modifier = Modifier.fillMaxWidth()
@@ -997,6 +1010,14 @@ fun BrowserPane(
                 Icon(Icons.Filled.Home, contentDescription = "Browser home",
                     tint = textC)
             }
+            IconButton(onClick = {
+                controller.devTools.open = !controller.devTools.open
+            }) {
+                Icon(
+                    Icons.Filled.BugReport,
+                    contentDescription = "DevTools",
+                    tint = if (controller.devTools.open) accentC else textC)
+            }
             Box(
                 modifier = Modifier.size(30.dp)
                     .border(2.dp, textC, RoundedCornerShape(8.dp)),
@@ -1024,6 +1045,21 @@ fun BrowserPane(
                             showMenu = false
                             controller.applyDesktopMode(
                                 !controller.desktopMode)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (controller.devTools.open)
+                                "DevTools: on" else "DevTools")
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.BugReport,
+                                contentDescription = null)
+                        },
+                        onClick = {
+                            showMenu = false
+                            controller.devTools.open =
+                                !controller.devTools.open
                         }
                     )
                     DropdownMenuItem(

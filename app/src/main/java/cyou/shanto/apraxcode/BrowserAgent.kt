@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
@@ -53,6 +54,8 @@ class BrowserController {
     var aiBrowsing by mutableStateOf(false)
     var downloadNote by mutableStateOf<String?>(null)
         private set
+    /** DevTools logs/panel state (user panel + AI devtools tools). */
+    val devTools = DevToolsState()
 
     private var webView: WebView? = null
     private var appContext: Context? = null
@@ -61,7 +64,10 @@ class BrowserController {
         val TOOL_NAMES = setOf(
             "browser_open", "browser_read", "browser_click",
             "browser_type", "browser_scroll", "browser_back",
-            "browser_forward"
+            "browser_forward",
+            "devtools_console", "devtools_evaluate",
+            "devtools_inspect", "devtools_network",
+            "devtools_storage"
         )
 
         /** Normalize user/model input to an http(s) URL or a search. */
@@ -168,6 +174,43 @@ class BrowserController {
                 .put(tool(
                     "browser_forward", "Go forward in browser history.",
                     JSONObject(), emptyList()))
+                .put(tool(
+                    "devtools_console",
+                    "Read captured console messages/errors of the " +
+                        "current page (DevTools). Use to debug why a " +
+                        "page is broken.",
+                    JSONObject().put("level", str(
+                        "Optional filter: error, warn, log, debug")),
+                    emptyList()))
+                .put(tool(
+                    "devtools_evaluate",
+                    "Run JavaScript in the current page (DevTools " +
+                        "console) and return the result. Never read " +
+                        "out passwords, API keys or session tokens.",
+                    JSONObject().put("js", str("JavaScript to run")),
+                    listOf("js")))
+                .put(tool(
+                    "devtools_inspect",
+                    "Inspect an element (DevTools Elements): " +
+                        "outerHTML, computed styles, bounding box; " +
+                        "highlights it on the page.",
+                    JSONObject()
+                        .put("selector", str("CSS selector"))
+                        .put("text", str("Visible text to find")),
+                    emptyList()))
+                .put(tool(
+                    "devtools_network",
+                    "List recent network requests of the current " +
+                        "page (DevTools Network) with resource timing.",
+                    JSONObject().put("filter", str(
+                        "Optional type (JS/CSS/Img/XHR/Doc) or " +
+                        "URL substring")),
+                    emptyList()))
+                .put(tool(
+                    "devtools_storage",
+                    "List local/session storage and cookie KEYS " +
+                        "of the current origin (values withheld).",
+                    JSONObject(), emptyList()))
         }
     }
 
@@ -219,8 +262,31 @@ class BrowserController {
                 syncNav()
             }
 
+            override fun shouldInterceptRequest(
+                view: WebView?, request: WebResourceRequest?
+            ): android.webkit.WebResourceResponse? {
+                // DevTools Network log only — never block/alter loads.
+                try {
+                    val u = request?.url?.toString()
+                    if (!u.isNullOrBlank() &&
+                        (u.startsWith("http://") ||
+                            u.startsWith("https://"))) {
+                        devTools.addNetwork(NetworkEntry(
+                            url = u,
+                            method = request.method ?: "GET",
+                            type = guessResourceType(u),
+                            mainFrame = request.isForMainFrame))
+                    }
+                } catch (e: Exception) { /* logging must not break loads */ }
+                return null
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 loading = false
+                // Re-apply DevTools error hooks on every page.
+                try {
+                    view?.evaluateJavascript(DEVTOOLS_HOOK_JS, null)
+                } catch (e: Exception) { }
                 progress = 100
                 if (!url.isNullOrBlank() && url != "about:blank") {
                     address = url
@@ -244,6 +310,25 @@ class BrowserController {
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 if (!title.isNullOrBlank()) pageTitle = title
+            }
+
+            override fun onConsoleMessage(
+                message: ConsoleMessage?
+            ): Boolean {
+                if (message != null) {
+                    devTools.addConsole(ConsoleEntry(
+                        level = when (message.messageLevel()) {
+                            ConsoleMessage.MessageLevel.ERROR -> "error"
+                            ConsoleMessage.MessageLevel.WARNING -> "warn"
+                            ConsoleMessage.MessageLevel.DEBUG -> "debug"
+                            ConsoleMessage.MessageLevel.TIP -> "info"
+                            else -> "log"
+                        },
+                        message = (message.message() ?: "").take(2000),
+                        source = message.sourceId() ?: "",
+                        line = message.lineNumber()))
+                }
+                return true
             }
         }
         view.setDownloadListener { url, userAgent, contentDisposition,
@@ -352,6 +437,10 @@ class BrowserController {
         syncNav()
     }
 
+    /** Shared JS evaluation for DevTools (main thread). */
+    internal suspend fun evalJsInternal(script: String): String =
+        evalJs(script)
+
     private suspend fun evalJs(script: String): String {
         val view = webView ?: return ""
         val raw = withTimeoutOrNull(10_000) {
@@ -443,7 +532,10 @@ class BrowserController {
     ): Pair<String, AgentNote?> = withContext(Dispatchers.Main) {
         onAiUse()
         val view = webView
-            ?: return@withContext "Error: browser is not ready yet; try again." to null
+        if (view == null && name != "devtools_console" &&
+            name != "devtools_network") {
+            return@withContext "Error: browser is not ready yet; try again." to null
+        }
         try {
             when (name) {
                 "browser_open" -> {
@@ -454,7 +546,7 @@ class BrowserController {
                                 "are allowed)") to null
                     started = true
                     address = url
-                    view.loadUrl(url)
+                    view!!.loadUrl(url)
                     awaitLoad(30_000, isCancelled)
                     val host = Uri.parse(address).host ?: address
                     extractPage() to AgentNote("Opened $host")
@@ -602,20 +694,33 @@ class BrowserController {
                         if (down) "Scrolled down" else "Scrolled up")
                 }
                 "browser_back" -> {
-                    if (!view.canGoBack()) {
+                    if (!view!!.canGoBack()) {
                         return@withContext "Error: no page to go back to." to null
                     }
-                    view.goBack()
+                    view!!.goBack()
                     awaitLoad(20_000, isCancelled)
                     extractPage() to AgentNote("Browser back")
                 }
                 "browser_forward" -> {
-                    if (!view.canGoForward()) {
+                    if (!view!!.canGoForward()) {
                         return@withContext "Error: no page to go forward to." to null
                     }
-                    view.goForward()
+                    view!!.goForward()
                     awaitLoad(20_000, isCancelled)
                     extractPage() to AgentNote("Browser forward")
+                }
+                in setOf("devtools_console", "devtools_evaluate",
+                    "devtools_inspect", "devtools_network",
+                    "devtools_storage") -> {
+                    // Auto-open DevTools panel on the relevant tab so
+                    // the user watches the AI debug live.
+                    devTools.openTab(when (name) {
+                        "devtools_inspect" -> DevTab.Elements
+                        "devtools_network" -> DevTab.Network
+                        "devtools_storage" -> DevTab.Storage
+                        else -> DevTab.Console
+                    })
+                    devToolsExecute(name, args)
                 }
                 else -> "Error: unknown browser tool $name" to null
             }
@@ -674,6 +779,11 @@ fun browserActionToTool(action: JSONObject): Pair<String, JSONObject>? {
         "scroll" -> "browser_scroll"
         "back" -> "browser_back"
         "forward" -> "browser_forward"
+        "console" -> "devtools_console"
+        "evaluate", "eval" -> "devtools_evaluate"
+        "inspect" -> "devtools_inspect"
+        "network" -> "devtools_network"
+        "storage" -> "devtools_storage"
         else -> return null
     }
     return name to action
@@ -694,4 +804,16 @@ const val BROWSER_SYSTEM_PROMPT =
     "the app executes them and sends you the page content. Never type " +
     "the user's passwords, API keys or personal data into web pages, " +
     "and do not submit forms containing personal data unless the user " +
-    "explicitly asked for that in this conversation."
+    "explicitly asked for that in this conversation. You also have " +
+    "DevTools for the inbuilt browser: devtools_console(level) reads " +
+    "console messages/errors, devtools_evaluate(js) runs JavaScript " +
+    "in the page, devtools_inspect(selector or text) shows an " +
+    "element's HTML/styles, devtools_network(filter) lists requests, " +
+    "devtools_storage() lists storage/cookie keys. Use them to debug " +
+    "pages you open (check console errors first when a page looks " +
+    "broken). Fallback blocks: {\"action\":\"console\"}, " +
+    "{\"action\":\"evaluate\",\"js\":\"...\"}, " +
+    "{\"action\":\"inspect\",\"selector\":\"...\"}, " +
+    "{\"action\":\"network\"}, {\"action\":\"storage\"}. " +
+    "STRICT: never extract or repeat the user's passwords, API keys, " +
+    "session tokens or cookie/storage secret values."
