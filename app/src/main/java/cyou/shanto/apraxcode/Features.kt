@@ -392,6 +392,7 @@ fun SearchInFolderDialog(
 
     AlertDialog(
         onDismissRequest = { cancelledFlag.set(true); job?.cancel(); onDismiss() },
+        shape = RoundedCornerShape(24.dp),
         title = { Text("Search in folder") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -400,6 +401,7 @@ fun SearchInFolderDialog(
                     label = { Text("File name or text") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { runSearch() })
                 )
@@ -436,6 +438,11 @@ fun SearchInFolderDialog(
                         items(results, key = { it.node.documentId + it.path }) { hit ->
                             Column(
                                 modifier = Modifier.fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        colors.surfaceVariant.copy(alpha = 0.45f)
+                                    )
                                     .clickable {
                                         if (!hit.node.isDirectory) {
                                             cancelledFlag.set(true)
@@ -444,7 +451,7 @@ fun SearchInFolderDialog(
                                             onDismiss()
                                         }
                                     }
-                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                                    .padding(vertical = 10.dp, horizontal = 12.dp)
                             ) {
                                 Text(
                                     hit.node.name, fontSize = 14.sp,
@@ -496,6 +503,7 @@ fun SortDialog(
     val colors = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
         title = { Text("Sort files") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -505,7 +513,7 @@ fun SortDialog(
                 ).forEach { (id, label) ->
                     Row(
                         modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(
                                 if (mode == id) colors.primary.copy(alpha = 0.14f)
                                 else colors.surface
@@ -569,6 +577,7 @@ fun NewProjectDialog(
     val colors = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
         title = { Text("New project") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -576,13 +585,14 @@ fun NewProjectDialog(
                     value = name, onValueChange = { name = it },
                     label = { Text("Project folder name") },
                     placeholder = { Text("my-project") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
                 )
                 ProjectTemplates.forEach { template ->
                     val isSelected = template.id == selected.id
                     Column(
                         modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(
                                 if (isSelected) colors.primary.copy(alpha = 0.14f)
                                 else colors.surfaceVariant.copy(alpha = 0.5f)
@@ -590,7 +600,7 @@ fun NewProjectDialog(
                             .border(
                                 1.dp,
                                 if (isSelected) colors.primary else colors.outline,
-                                RoundedCornerShape(14.dp)
+                                RoundedCornerShape(18.dp)
                             )
                             .clickable { selected = template }
                             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -633,12 +643,13 @@ fun ChatHistoryDialog(
     val format = remember { SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Chat history") },
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("Session history") },
         text = {
             if (sessions.isEmpty()) {
                 Text(
-                    "No saved sessions yet. Tap \"New chat\" to archive the " +
-                        "current conversation here.",
+                    "No saved sessions yet. Tap \"New session\" to archive " +
+                        "the current conversation here.",
                     color = colors.onSurfaceVariant, fontSize = 13.sp
                 )
             } else {
@@ -646,8 +657,13 @@ fun ChatHistoryDialog(
                     items(sessions, key = { it.id }) { session ->
                         Row(
                             modifier = Modifier.fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    colors.surfaceVariant.copy(alpha = 0.45f)
+                                )
                                 .clickable { onLoad(session); onDismiss() }
-                                .padding(vertical = 9.dp, horizontal = 4.dp),
+                                .padding(vertical = 10.dp, horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -743,7 +759,7 @@ fun BrowserPane() {
         Row(
             modifier = Modifier.fillMaxWidth()
                 .background(colors.surface)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { webView?.goBack() }, enabled = canBack) {
@@ -918,11 +934,11 @@ fun BrowserPane() {
                 ) {
                     Box(
                         modifier = Modifier.size(84.dp)
-                            .clip(RoundedCornerShape(50))
+                            .clip(RoundedCornerShape(28.dp))
                             .background(colors.primary.copy(alpha = 0.14f))
                             .border(
                                 1.dp, colors.primary.copy(alpha = 0.35f),
-                                RoundedCornerShape(50)
+                                RoundedCornerShape(28.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
@@ -943,27 +959,46 @@ fun BrowserPane() {
                             "developer.mozilla.org or \"kotlin coroutines guide\".",
                         fontSize = 14.sp, color = colors.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(22.dp))
+                    Text(
+                        "QUICK LINKS", fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         listOf(
                             "developer.mozilla.org", "kotlinlang.org",
                             "docs.python.org", "github.com"
                         ).forEach { site ->
-                            Box(
-                                modifier = Modifier.clip(RoundedCornerShape(50))
+                            Column(
+                                modifier = Modifier.width(156.dp)
+                                    .clip(RoundedCornerShape(20.dp))
                                     .background(colors.surface)
-                                    .border(1.dp, colors.outline, RoundedCornerShape(50))
+                                    .border(1.dp, colors.outline,
+                                        RoundedCornerShape(20.dp))
                                     .clickable {
                                         address = site
                                         started = true
                                         webView?.loadUrl(normalizeBrowserInput(site))
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(site, fontSize = 13.sp, color = colors.primary)
+                                Icon(
+                                    Icons.Filled.Public, contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(site, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onSurface, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text("Open docs", fontSize = 11.sp,
+                                    color = colors.onSurfaceVariant)
                             }
                         }
                     }

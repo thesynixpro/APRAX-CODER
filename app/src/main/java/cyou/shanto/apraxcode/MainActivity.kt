@@ -133,6 +133,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
@@ -320,18 +321,28 @@ fun buildPalette(appearance: AppearanceSettings, systemDark: Boolean): AppPalett
             a3 = mix(a3, Color.Black, 0.15f)
         }
     }
-    val headerTint = if (dark) 0.10f else 0.07f
+    // Agent-app surfaces: near-black in dark mode, soft blue-white in
+    // light mode. Each preset keeps its hue, text and accent identity;
+    // only the surface depth changes, so themes stay recognisable.
+    val bg = if (dark) mix(c.bg, Color(0xFF060708), 0.62f)
+             else mix(c.bg, Color(0xFFF6F9FE), 0.55f)
+    val surface1 = if (dark) mix(c.surface1, Color(0xFF0B0D0F), 0.52f)
+                   else mix(c.surface1, Color.White, 0.35f)
+    val surface2 = if (dark) mix(c.surface2, Color(0xFF14181C), 0.42f)
+                   else mix(c.surface2, Color(0xFFEDF2FA), 0.35f)
+    val border = if (dark) mix(c.border, Color(0xFF23282E), 0.45f) else c.border
+    val headerTint = if (dark) 0.08f else 0.06f
     val bubbleDarken = if (dark) 0.45f else 0.30f
     return AppPalette(
         dark = dark,
-        bg = c.bg, surface1 = c.surface1, surface2 = c.surface2,
-        border = c.border,
+        bg = bg, surface1 = surface1, surface2 = surface2,
+        border = border,
         accent = a1, accent2 = a2, accent3 = a3,
         muted = c.muted, text = c.text,
         header = listOf(
-            mix(c.surface1, a1, headerTint),
-            c.surface1,
-            mix(c.surface1, a3, headerTint)
+            mix(surface1, a1, headerTint),
+            surface1,
+            mix(surface1, a3, headerTint)
         ),
         userBubble = listOf(
             mix(a1, Color.Black, bubbleDarken),
@@ -403,10 +414,10 @@ fun GradientButton(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(50))
             .background(if (enabled) AccentBrush else Brush.linearGradient(listOf(Surface2, Surface2)))
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = if (compact) 14.dp else 20.dp, vertical = if (compact) 7.dp else 13.dp),
+            .padding(horizontal = if (compact) 16.dp else 22.dp, vertical = if (compact) 8.dp else 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -426,13 +437,74 @@ fun GradientButton(
 fun IconChip(icon: ImageVector, tint: Color, size: Int = 40) {
     Box(
         modifier = Modifier.size(size.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(tint.copy(alpha = 0.14f))
-            .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(12.dp)),
+            .border(1.dp, tint.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = null, tint = tint,
             modifier = Modifier.size((size * 0.55f).toInt().dp))
+    }
+}
+
+/** Small caps section label above grouped cards (agent-app style). */
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text.uppercase(), modifier = modifier,
+        fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Muted,
+        letterSpacing = 1.4.sp
+    )
+}
+
+/** Compact pill action with an icon, used in card headers and toolbars. */
+@Composable
+fun PillAction(
+    icon: ImageVector, label: String, enabled: Boolean = true,
+    tint: Color = Teal, onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier.clip(RoundedCornerShape(50))
+            .background(Surface2)
+            .border(1.dp, CardBorder, RoundedCornerShape(50))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(horizontal = 13.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null,
+                tint = if (enabled) tint else Muted,
+                modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                color = if (enabled) TextMain else Muted, maxLines = 1)
+        }
+    }
+}
+
+/** Tappable suggestion / template card with icon tile, title, subtitle. */
+@Composable
+fun SuggestionCard(
+    icon: ImageVector, tint: Color, title: String, subtitle: String,
+    enabled: Boolean = true, modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(Surface1)
+            .border(1.dp, CardBorder, RoundedCornerShape(22.dp))
+            .clickable(enabled = enabled) { onClick() }
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        IconChip(icon, if (enabled) tint else Muted, size = 40)
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                color = if (enabled) TextMain else Muted, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 12.sp, color = Muted, maxLines = 2,
+                overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -463,10 +535,12 @@ class AiActivityState {
     var job: Job? = null
 }
 
+// Agent-first navigation: the AI session is the home screen, the file
+// browser is the project workspace, then editor, browser and settings.
 enum class Screen(val label: String, val icon: ImageVector) {
-    Files("Files", Icons.Filled.FolderOpen),
+    Ai("Agent", Icons.Filled.AutoAwesome),
+    Files("Projects", Icons.Filled.FolderOpen),
     Editor("Code", Icons.Filled.Code),
-    Ai("AI", Icons.Filled.AutoAwesome),
     Browser("Browser", Icons.Filled.Public),
     Settings("Settings", Icons.Filled.Settings)
 }
@@ -594,7 +668,7 @@ fun AppRoot() {
         } catch (e: Exception) { 260 }
     }
 
-    var screen by remember { mutableStateOf(Screen.Files) }
+    var screen by remember { mutableStateOf(Screen.Ai) }
     var settings by remember { mutableStateOf(store.load()) }
     var editorSettings by remember { mutableStateOf(store.loadEditorSettings()) }
     var fileSort by remember { mutableStateOf(store.loadFileSort()) }
@@ -765,7 +839,7 @@ fun AppRoot() {
     BackHandler(enabled = stack.size > 1 && screen == Screen.Files) {
         stack.removeAt(stack.lastIndex)
     }
-    BackHandler(enabled = screen != Screen.Files) { screen = Screen.Files }
+    BackHandler(enabled = screen != Screen.Ai) { screen = Screen.Ai }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
@@ -773,6 +847,7 @@ fun AppRoot() {
             containerColor = Bg,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
+              Column {
                 Box(modifier = Modifier.fillMaxWidth().background(HeaderBrush)) {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -781,29 +856,35 @@ fun AppRoot() {
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
-                                    modifier = Modifier.size(38.dp)
-                                        .clip(RoundedCornerShape(11.dp))
+                                    modifier = Modifier.size(36.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(AccentBrush),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(Icons.Filled.Code, contentDescription = null,
-                                        tint = Color.White, modifier = Modifier.size(21.dp))
+                                    Icon(
+                                        if (screen == Screen.Ai) Icons.Filled.AutoAwesome
+                                        else screen.icon,
+                                        contentDescription = null,
+                                        tint = Color.White, modifier = Modifier.size(20.dp))
                                 }
                                 Spacer(Modifier.width(11.dp))
                                 Column {
-                                    Text("Aprax Code", fontWeight = FontWeight.Bold,
+                                    Text(
+                                        if (screen == Screen.Ai) "Aprax Code"
+                                        else screen.label,
+                                        fontWeight = FontWeight.Bold,
                                         fontSize = 18.sp, color = TextMain)
                                     Text(
                                         when (screen) {
                                             Screen.Files -> stack.joinToString(" / ") { it.second }
-                                                .ifBlank { "Pick a folder to start coding" }
+                                                .ifBlank { "Pick a project folder to start" }
                                             Screen.Editor -> currentTab?.let {
                                                 it.name + if (it.dirty) "  \u2022  unsaved" else ""
                                             } ?: "No file open"
                                             Screen.Ai -> if (aiBusy) "AI is working\u2026"
                                                 else settings.model.ifBlank { "Set up your AI provider" }
                                             Screen.Browser -> "Docs and web, next to your code"
-                                            Screen.Settings -> "OpenAI-compatible provider"
+                                            Screen.Settings -> "Appearance, editor and providers"
                                         },
                                         fontSize = 12.sp, color = Muted,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -834,49 +915,66 @@ fun AppRoot() {
                         }
                     )
                 }
+                HorizontalDivider(color = CardBorder)
+              }
             },
             bottomBar = {
                 if (!wide) {
+                  Column {
+                    HorizontalDivider(color = CardBorder)
                     NavigationBar(containerColor = Surface1, tonalElevation = 0.dp) {
                         Screen.values().forEach { s ->
                             NavigationBarItem(
                                 selected = screen == s,
                                 onClick = { screen = s },
                                 icon = { Icon(s.icon, contentDescription = s.label) },
-                                label = { Text(s.label) },
+                                label = { Text(s.label, fontSize = 11.sp) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = Teal,
                                     selectedTextColor = Teal,
-                                    indicatorColor = Teal.copy(alpha = 0.16f),
+                                    indicatorColor = Teal.copy(alpha = 0.18f),
                                     unselectedIconColor = Muted,
                                     unselectedTextColor = Muted
                                 )
                             )
                         }
                     }
+                  }
                 }
             }
         ) { padding ->
             Row(modifier = Modifier.fillMaxSize().padding(padding)) {
                 if (wide) {
                     NavigationRail(containerColor = Surface1) {
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(14.dp))
+                        Box(
+                            modifier = Modifier.size(40.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(AccentBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null,
+                                tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                        Spacer(Modifier.height(14.dp))
                         Screen.values().forEach { s ->
                             NavigationRailItem(
                                 selected = screen == s,
                                 onClick = { screen = s },
                                 icon = { Icon(s.icon, contentDescription = s.label) },
-                                label = { Text(s.label) },
+                                label = { Text(s.label, fontSize = 11.sp) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = Teal,
                                     selectedTextColor = Teal,
-                                    indicatorColor = Teal.copy(alpha = 0.16f),
+                                    indicatorColor = Teal.copy(alpha = 0.18f),
                                     unselectedIconColor = Muted,
                                     unselectedTextColor = Muted
                                 )
                             )
                         }
                     }
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight()
+                        .background(CardBorder))
                     Box(modifier = Modifier.width(340.dp).fillMaxHeight()) {
                         FilesPane(
                             rootUri = rootUri, rootName = rootName, stack = stack,
@@ -902,6 +1000,8 @@ fun AppRoot() {
                             snack = { snack(it) }
                         )
                     }
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight()
+                        .background(CardBorder))
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         ContentPane(
                             screen = if (screen == Screen.Files) Screen.Editor else screen,
@@ -1148,15 +1248,16 @@ fun FilesPane(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
-                    modifier = Modifier.size(96.dp).clip(CircleShape)
+                    modifier = Modifier.size(92.dp)
+                        .clip(RoundedCornerShape(28.dp))
                         .background(AccentBrush),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Code, contentDescription = null,
-                        tint = Color.White, modifier = Modifier.size(48.dp))
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null,
+                        tint = Color.White, modifier = Modifier.size(46.dp))
                 }
-                Spacer(Modifier.height(16.dp))
-                Text("Code anywhere on your phone",
+                Spacer(Modifier.height(18.dp))
+                Text("Your workspace, with an agent",
                     fontSize = 22.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -1168,9 +1269,40 @@ fun FilesPane(
                         "and edit its code right here, with your own AI provider helping you.",
                     color = Muted, textAlign = TextAlign.Center
                 )
+                Spacer(Modifier.height(22.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Surface1)
+                        .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    listOf(
+                        Triple(Icons.Filled.FolderOpen, Amber,
+                            "Pick any project folder" to
+                                "Files stay where they are — no copies, no sync."),
+                        Triple(Icons.Filled.AutoAwesome, Teal,
+                            "Chat with your own AI provider" to
+                                "Explain, fix and generate code in agent sessions."),
+                        Triple(Icons.Filled.Code, Sky,
+                            "A real editor on your phone" to
+                                "Tabs, find & replace, HTML preview and autosave.")
+                    ).forEach { (icon, tint, texts) ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconChip(icon, tint, size = 40)
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(texts.first, fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold)
+                                Text(texts.second, fontSize = 12.sp, color = Muted)
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(20.dp))
                 GradientButton(
-                    text = if (folderLost) "Pick folder again" else "Pick a folder",
+                    text = if (folderLost) "Pick folder again" else "Pick a project folder",
                     icon = Icons.Filled.FolderOpen,
                     onClick = onPickFolder
                 )
@@ -1179,6 +1311,52 @@ fun FilesPane(
                     fontSize = 12.sp, color = Muted, textAlign = TextAlign.Center)
             }
             return@Column
+        }
+
+        // Project card: current workspace + primary actions
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Surface1)
+                .border(1.dp, CardBorder, RoundedCornerShape(24.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconChip(Icons.Filled.FolderOpen, Amber, size = 48)
+                Spacer(Modifier.width(13.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(rootName, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        stack.joinToString(" / ") { it.second } +
+                            "  \u2022  ${entries.size} item(s)",
+                        fontSize = 12.sp, color = Muted, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onPickFolder) {
+                    Icon(Icons.Filled.SwapHoriz,
+                        contentDescription = "Change project folder", tint = Muted)
+                }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PillAction(Icons.Filled.Add, "New file") {
+                    createKind = "file"; createName = ""
+                }
+                PillAction(Icons.Filled.Folder, "New folder", tint = Amber) {
+                    createKind = "folder"; createName = ""
+                }
+                PillAction(Icons.Filled.AutoAwesome, "Template", tint = Violet) {
+                    showProject = true
+                }
+                PillAction(Icons.Filled.Search, "Search", tint = Sky) {
+                    showSearch = true
+                }
+            }
         }
 
         // Breadcrumb + actions
@@ -1213,15 +1391,6 @@ fun FilesPane(
                     if (!last) Icon(Icons.Filled.ChevronRight, contentDescription = null,
                         tint = Muted, modifier = Modifier.size(16.dp))
                 }
-            }
-            IconButton(onClick = { createKind = "file"; createName = "" }) {
-                Icon(Icons.Filled.Add, contentDescription = "New file", tint = Teal)
-            }
-            IconButton(onClick = { createKind = "folder"; createName = "" }) {
-                Icon(Icons.Filled.Folder, contentDescription = "New folder", tint = Color(0xFFFBBF24))
-            }
-            IconButton(onClick = onPickFolder) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = "Change folder")
             }
             Box {
                 IconButton(onClick = { paneMenu = true }) {
@@ -1285,37 +1454,79 @@ fun FilesPane(
             )
         }
 
-        if (recents.isNotEmpty()) {
+        // Starter templates, shown at the project root
+        if (stack.size == 1) {
+            SectionLabel("Start a project",
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Filled.History, contentDescription = null,
-                    tint = Muted, modifier = Modifier.size(16.dp))
-                Text("Recent", fontSize = 12.sp, color = Muted,
-                    fontWeight = FontWeight.Bold)
-                recents.forEach { recent ->
-                    Box(
-                        modifier = Modifier.clip(RoundedCornerShape(50))
-                            .background(Surface2)
-                            .border(1.dp, CardBorder, RoundedCornerShape(50))
-                            .clickable { onOpenRecent(recent) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text(recent.name, fontSize = 12.sp, color = TextMain,
-                            maxLines = 1)
-                    }
+                ProjectTemplates.forEach { template ->
+                    val web = template.id == "html"
+                    SuggestionCard(
+                        icon = if (web) Icons.Filled.Public else Icons.Filled.Code,
+                        tint = if (web) Sky else Teal,
+                        title = template.name,
+                        subtitle = template.description,
+                        modifier = Modifier.width(172.dp)
+                    ) { showProject = true }
                 }
-                IconButton(onClick = onClearRecents, modifier = Modifier.size(28.dp)) {
+            }
+        }
+
+        if (recents.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionLabel("Recent files", modifier = Modifier.weight(1f))
+                IconButton(onClick = onClearRecents, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Filled.Close, contentDescription = "Clear recent files",
                         tint = Muted, modifier = Modifier.size(15.dp))
                 }
             }
-            HorizontalDivider(color = CardBorder)
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                recents.forEach { recent ->
+                    val (icon, tint) = fileIcon(
+                        DocNode(recent.documentId, recent.name,
+                            SafRepo.mimeForName(recent.name), -1L,
+                            Uri.parse(recent.uri))
+                    )
+                    Column(
+                        modifier = Modifier.width(152.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(Surface1)
+                            .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                            .clickable { onOpenRecent(recent) }
+                            .padding(13.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        IconChip(icon, tint, size = 38)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(recent.name, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(languageOf(recent.name).ifBlank { "File" },
+                                fontSize = 11.sp, color = Muted, maxLines = 1)
+                        }
+                    }
+                }
+            }
         }
+
+        SectionLabel(
+            if (stack.size > 1) "In this folder" else "Project files",
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
+        )
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (loading && entries.isEmpty()) {
@@ -1330,7 +1541,8 @@ fun FilesPane(
                     IconChip(Icons.Filled.FolderOpen, Amber, size = 64)
                     Spacer(Modifier.height(10.dp))
                     Text("This folder is empty.", color = Muted)
-                    Text("Tap + to create your first file.", color = Muted, fontSize = 13.sp)
+                    Text("Create a file, or start from a template above.",
+                        color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
                 }
             } else {
                 LazyColumn(
@@ -1343,16 +1555,16 @@ fun FilesPane(
                         var menu by remember(node.documentId) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(Surface1)
-                                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                                .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
                                 .clickable {
                                     if (node.isDirectory) onNavigate(node) else onOpenFile(node)
                                 }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                                .padding(horizontal = 13.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconChip(icon, tint, size = 42)
+                            IconChip(icon, tint, size = 44)
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(node.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1771,7 +1983,8 @@ fun EditorPane(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
-                    modifier = Modifier.size(88.dp).clip(CircleShape)
+                    modifier = Modifier.size(88.dp)
+                        .clip(RoundedCornerShape(28.dp))
                         .background(AccentBrush),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1784,16 +1997,16 @@ fun EditorPane(
                 Text("Open a file from your folder to start coding.",
                     color = Muted, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(18.dp))
-                GradientButton("Browse files", Icons.Filled.FolderOpen, onClick = goFiles)
+                GradientButton("Browse projects", Icons.Filled.FolderOpen, onClick = goFiles)
             }
             return@Column
         }
 
         // Tabs
         Row(
-            modifier = Modifier.fillMaxWidth().background(Surface1)
+            modifier = Modifier.fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1809,7 +2022,7 @@ fun EditorPane(
                             if (selected) Teal.copy(alpha = 0.55f) else CardBorder,
                             RoundedCornerShape(50))
                         .clickable { onSelectTab(i) }
-                        .padding(start = 14.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                        .padding(start = 15.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (t.dirty) {
@@ -1836,7 +2049,12 @@ fun EditorPane(
 
         if (tab != null) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Surface1)
+                    .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -1908,8 +2126,12 @@ fun EditorPane(
 
             if (showFind) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().background(Surface1)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Surface1)
+                        .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+                        .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2036,9 +2258,12 @@ fun EditorPane(
             }
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth()
-                    .background(Color(0xFF0A0F16))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFF07090C))
+                    .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
                     .verticalScroll(vScroll)
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 12.dp)
             ) {
                 if (editorSettings.showLineNumbers) {
                     Text(
@@ -2072,9 +2297,10 @@ fun EditorPane(
                     )
                 }
             }
+            HorizontalDivider(color = CardBorder)
             Row(
                 modifier = Modifier.fillMaxWidth().background(Surface1)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(modifier = Modifier.size(8.dp).background(
@@ -2930,13 +3156,13 @@ fun AssistantBubble(
             Card(
                 colors = CardDefaults.cardColors(containerColor = Surface1),
                 shape = RoundedCornerShape(
-                    topStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp
+                    topStart = 6.dp, topEnd = 22.dp, bottomEnd = 22.dp, bottomStart = 22.dp
                 ),
                 border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(13.dp),
+                    modifier = Modifier.padding(15.dp),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     if (text.isBlank()) {
@@ -3056,14 +3282,14 @@ fun AiPane(
 
     fun newChatSession() {
         if (chat.isEmpty()) {
-            snack("This chat is already empty")
+            snack("This session is already empty")
             return
         }
         ChatStore.archive(context, chat.toList())
         sessions = ChatStore.loadSessions(context)
         chat.clear()
         activity.visible = false
-        snack("Saved to History \u2014 new chat started")
+        snack("Saved to History \u2014 new session started")
     }
 
     // Live elapsed timer while a request runs.
@@ -3076,12 +3302,16 @@ fun AiPane(
         }
     }
 
+    val showAgentHome = chat.isEmpty() && !busy && !activity.visible
     val itemCount = chat.size + (if (activity.visible) 1 else 0) +
         (if (busy && (activity.streamText.isNotEmpty() ||
-            activity.thinkingText.isNotEmpty())) 1 else 0) + 1
+            activity.thinkingText.isNotEmpty())) 1 else 0) +
+        (if (showAgentHome) 1 else 0) + 1
     LaunchedEffect(chat.size, activity.stage, activity.streamText.length / 600,
         activity.thinkingText.length / 600) {
-        if (itemCount > 1) listState.animateScrollToItem(itemCount - 1)
+        if ((chat.isNotEmpty() || busy) && itemCount > 1) {
+            listState.animateScrollToItem(itemCount - 1)
+        }
     }
 
     fun cancelAi() {
@@ -3354,11 +3584,102 @@ fun AiPane(
     }
 
     Column(modifier = Modifier.fillMaxSize().background(Bg).imePadding()) {
+        // Agent home header: greeting, session actions, model selector
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (chat.isEmpty()) "What shall we build?"
+                        else "Agent session",
+                        fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                        color = TextMain, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        when {
+                            busy -> "Your agent is working\u2026"
+                            tab != null -> "Working on ${tab.name}"
+                            else -> "Ask, generate and fix code with your provider"
+                        },
+                        fontSize = 13.sp, color = Muted, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Box(
+                    modifier = Modifier.size(42.dp).clip(CircleShape)
+                        .background(Surface1)
+                        .border(1.dp, CardBorder, CircleShape)
+                        .clickable(enabled = !busy) {
+                            sessions = ChatStore.loadSessions(context)
+                            showHistory = true
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.History, contentDescription = "Session history",
+                        tint = Muted, modifier = Modifier.size(20.dp))
+                }
+                Spacer(Modifier.width(9.dp))
+                GradientButton("New session", Icons.Filled.Add,
+                    enabled = !busy, compact = true) { newChatSession() }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Model / provider selector chip (opens Settings)
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Surface1)
+                        .border(1.dp,
+                            if (settings.model.isBlank()) Amber.copy(alpha = 0.55f)
+                            else CardBorder,
+                            RoundedCornerShape(50))
+                        .clickable { goSettings() }
+                        .padding(horizontal = 13.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Psychology, contentDescription = null,
+                            tint = Violet, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            settings.model.ifBlank { "Set up your provider" },
+                            fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                            color = TextMain, maxLines = 1
+                        )
+                        val host = AiClient.normalizeBase(settings.baseUrl)
+                            .substringAfter("://").substringBefore("/")
+                        if (host.isNotBlank()) {
+                            Text("  \u2022  $host", fontSize = 12.sp, color = Muted,
+                                maxLines = 1)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Change model in Settings",
+                            tint = Muted, modifier = Modifier.size(17.dp))
+                    }
+                }
+                if (sessions.isNotEmpty()) {
+                    PillAction(Icons.Filled.Comment,
+                        "${sessions.size} saved session(s)", tint = Sky) {
+                        sessions = ChatStore.loadSessions(context)
+                        showHistory = true
+                    }
+                }
+                if (tab != null) {
+                    PillAction(Icons.Filled.Description, tab.name, tint = Sky) { }
+                }
+            }
+        }
         if (settings.model.isBlank() || settings.baseUrl.isBlank()) {
             Card(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 colors = CardDefaults.cardColors(containerColor = Surface1),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(24.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Teal.copy(alpha = 0.35f))
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
@@ -3388,16 +3709,11 @@ fun AiPane(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            QuickAction(Icons.Filled.Add, "New chat", !busy) { newChatSession() }
-            QuickAction(Icons.Filled.History, "History", !busy) {
-                sessions = ChatStore.loadSessions(context)
-                showHistory = true
-            }
-            QuickAction(Icons.Filled.Share, "Export chat", chat.isNotEmpty() && !busy) {
+            QuickAction(Icons.Filled.Share, "Export session", chat.isNotEmpty() && !busy) {
                 shareText(context, "Aprax Code chat",
                     ChatStore.exportMarkdown(chat.toList()))
             }
-            QuickAction(Icons.Filled.Download, "Import chat", !busy) {
+            QuickAction(Icons.Filled.Download, "Import session", !busy) {
                 importChatLauncher.launch(
                     arrayOf("text/plain", "text/markdown", "application/json", "*/*")
                 )
@@ -3417,75 +3733,74 @@ fun AiPane(
                 input = "Write code that "
             }
             if (chat.isNotEmpty()) {
-                QuickAction(Icons.Filled.Delete, "Clear chat", !busy) {
+                QuickAction(Icons.Filled.Delete, "Clear session", !busy) {
                     chat.clear()
                     activity.visible = false
                 }
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Surface1)
-                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
-                .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.Description, contentDescription = null,
-                tint = if (tab != null) Sky else Muted, modifier = Modifier.size(19.dp))
-            Spacer(Modifier.width(10.dp))
-            Text(
-                if (tab != null) "Include ${tab.name} as context"
-                else "No file open — AI has no file context",
-                fontSize = 13.sp, color = Muted, modifier = Modifier.weight(1f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            Switch(
-                checked = includeFile && tab != null,
-                onCheckedChange = { includeFile = it },
-                enabled = tab != null,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = Teal,
-                    uncheckedThumbColor = Muted,
-                    uncheckedTrackColor = Surface2
-                )
-            )
-        }
-
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (chat.isEmpty() && !busy && !activity.visible) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
-                        modifier = Modifier.size(84.dp).clip(CircleShape)
-                            .background(AccentBrush),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Filled.AutoAwesome, contentDescription = null,
-                            tint = Color.White, modifier = Modifier.size(42.dp))
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text("Your AI coding partner", fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(7.dp))
-                    Text("Ask it to explain, fix or write code. You will see every " +
-                        "step live, and the reply streams in as it is written.",
-                        color = Muted, textAlign = TextAlign.Center, fontSize = 14.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Your code is only sent to your own provider, only when you ask.",
-                        color = Muted, fontSize = 12.sp, textAlign = TextAlign.Center)
-                }
-            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (showAgentHome) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            SectionLabel("Try asking")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SuggestionCard(
+                                    Icons.Filled.Lightbulb, Sky, "Explain my code",
+                                    if (tab != null) "Walk through ${tab.name} step by step"
+                                    else "Open a file first",
+                                    enabled = tab != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    send("Explain this code simply, step by step.")
+                                }
+                                SuggestionCard(
+                                    Icons.Filled.BugReport, Amber, "Fix & improve",
+                                    if (tab != null) "Find bugs and return the fixed file"
+                                    else "Open a file first",
+                                    enabled = tab != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    send("Find bugs and improve this code. Return the complete fixed file " +
+                                        "in one fenced code block, then briefly list what you changed.")
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                SuggestionCard(
+                                    Icons.Filled.AutoAwesome, Violet, "Write new code",
+                                    "Describe it and get a complete file",
+                                    modifier = Modifier.weight(1f)
+                                ) { input = "Write code that " }
+                                SuggestionCard(
+                                    Icons.Filled.Comment, Teal, "Add comments",
+                                    if (tab != null) "Document ${tab.name} clearly"
+                                    else "Open a file first",
+                                    enabled = tab != null,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    send("Add clear comments and documentation to this code. Return the " +
+                                        "complete file in one fenced code block.")
+                                }
+                            }
+                            Text(
+                                "Replies stream in live with every step shown. " +
+                                    "Your code is sent only to your own provider, " +
+                                    "only when you ask.",
+                                color = Muted, fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
                 items(chat) { msg ->
                     if (msg.role == "user") {
                         Row(modifier = Modifier.fillMaxWidth(),
@@ -3493,8 +3808,8 @@ fun AiPane(
                             Column(
                                 modifier = Modifier.fillMaxWidth(0.85f)
                                     .clip(RoundedCornerShape(
-                                        topStart = 18.dp, topEnd = 18.dp,
-                                        bottomEnd = 4.dp, bottomStart = 18.dp))
+                                        topStart = 22.dp, topEnd = 22.dp,
+                                        bottomEnd = 6.dp, bottomStart = 22.dp))
                                     .background(UserBubbleBrush)
                                     .padding(horizontal = 14.dp, vertical = 11.dp)
                             ) {
@@ -3562,44 +3877,106 @@ fun AiPane(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().background(Surface1)
+        Column(
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(Surface1)
+                .border(1.dp, CardBorder, RoundedCornerShape(28.dp))
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            OutlinedTextField(
-                value = input, onValueChange = { input = it },
-                placeholder = { Text("Ask AI about your code…") },
-                modifier = Modifier.weight(1f),
-                maxLines = 5,
-                shape = RoundedCornerShape(24.dp)
-            )
-            Spacer(Modifier.width(10.dp))
-            if (busy) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // File-context toggle, integrated into the composer
+                val contextOn = includeFile && tab != null
                 Box(
-                    modifier = Modifier.size(52.dp).clip(CircleShape)
-                        .background(RedSoft.copy(alpha = 0.16f))
-                        .border(1.dp, RedSoft.copy(alpha = 0.55f), CircleShape)
-                        .clickable { cancelAi() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Stop, contentDescription = "Cancel request",
-                        tint = RedSoft, modifier = Modifier.size(24.dp))
-                }
-            } else {
-                val canSend = input.isNotBlank()
-                Box(
-                    modifier = Modifier.size(52.dp).clip(CircleShape)
+                    modifier = Modifier.clip(RoundedCornerShape(50))
                         .background(
-                            if (canSend) AccentBrush
-                            else Brush.linearGradient(listOf(Surface2, Surface2))
+                            if (contextOn) Teal.copy(alpha = 0.16f) else Surface2
                         )
-                        .clickable(enabled = canSend) { send(input) },
-                    contentAlignment = Alignment.Center
+                        .border(1.dp,
+                            if (contextOn) Teal.copy(alpha = 0.5f) else CardBorder,
+                            RoundedCornerShape(50))
+                        .clickable(enabled = tab != null) {
+                            includeFile = !includeFile
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send",
-                        tint = if (canSend) Color.White else Muted,
-                        modifier = Modifier.size(23.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Description, contentDescription = null,
+                            tint = if (contextOn) Teal else Muted,
+                            modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (tab != null) tab.name else "No file context",
+                            fontSize = 12.sp,
+                            color = if (contextOn) TextMain else Muted,
+                            fontWeight = FontWeight.Medium, maxLines = 1
+                        )
+                        if (contextOn) {
+                            Spacer(Modifier.width(5.dp))
+                            Icon(Icons.Filled.Check, contentDescription = "Context on",
+                                tint = Teal, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+                Text(
+                    if (tab == null) "Open a file to give the agent context"
+                    else if (contextOn) "File included as context"
+                    else "File not included",
+                    fontSize = 11.sp, color = Muted, maxLines = 1
+                )
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                OutlinedTextField(
+                    value = input, onValueChange = { input = it },
+                    placeholder = {
+                        Text(
+                            if (tab != null) "Ask about ${tab.name}\u2026"
+                            else "Message your agent\u2026"
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 5,
+                    shape = RoundedCornerShape(20.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent
+                    )
+                )
+                Spacer(Modifier.width(8.dp))
+                if (busy) {
+                    Box(
+                        modifier = Modifier.size(48.dp).clip(CircleShape)
+                            .background(RedSoft.copy(alpha = 0.16f))
+                            .border(1.dp, RedSoft.copy(alpha = 0.55f), CircleShape)
+                            .clickable { cancelAi() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Stop, contentDescription = "Cancel request",
+                            tint = RedSoft, modifier = Modifier.size(23.dp))
+                    }
+                } else {
+                    val canSend = input.isNotBlank()
+                    Box(
+                        modifier = Modifier.size(48.dp).clip(CircleShape)
+                            .background(
+                                if (canSend) AccentBrush
+                                else Brush.linearGradient(listOf(Surface2, Surface2))
+                            )
+                            .clickable(enabled = canSend) { send(input) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send",
+                            tint = if (canSend) Color.White else Muted,
+                            modifier = Modifier.size(22.dp))
+                    }
                 }
             }
         }
@@ -3707,25 +4084,20 @@ fun SettingsPane(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconChip(Icons.Filled.AutoAwesome, Teal, size = 46)
-            Spacer(Modifier.width(13.dp))
-            Column {
-                Text("Your AI provider", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text("Any OpenAI-compatible endpoint", fontSize = 13.sp, color = Muted)
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                color = TextMain)
+            Text("Appearance, editor and your AI provider — everything " +
+                "stays on this phone.",
+                fontSize = 13.sp, color = Muted)
         }
-        Text(
-            "Works with OpenAI, OpenRouter, Groq, Together, DeepSeek, local Ollama / " +
-                "LM Studio, or any endpoint that speaks the OpenAI chat API. " +
-                "Replies stream in live, step by step.",
-            color = Muted, fontSize = 13.sp
-        )
+
+        SectionLabel("Appearance")
 
         // Appearance card: mode, preset themes, custom accent
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -3734,18 +4106,17 @@ fun SettingsPane(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Palette, contentDescription = null,
-                        tint = Teal, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text("Appearance", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    IconChip(Icons.Filled.Palette, Teal, size = 38)
+                    Spacer(Modifier.width(11.dp))
+                    Text("Appearance", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
 
                 // Dark / Light / System switcher
                 Row(
                     modifier = Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(Surface2)
-                        .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                        .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -3790,12 +4161,12 @@ fun SettingsPane(
                                 preset.id
                             Column(
                                 modifier = Modifier.weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(Surface2)
                                     .border(
                                         if (selected) 2.dp else 1.dp,
                                         if (selected) pc.accent else CardBorder,
-                                        RoundedCornerShape(14.dp)
+                                        RoundedCornerShape(16.dp)
                                     )
                                     .clickable {
                                         onAppearanceChange(appearance.copy(
@@ -3982,10 +4353,12 @@ fun SettingsPane(
             }
         }
 
+        SectionLabel("Editor")
+
         // Editor card
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -3994,10 +4367,9 @@ fun SettingsPane(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Code, contentDescription = null,
-                        tint = Teal, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text("Editor", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    IconChip(Icons.Filled.Code, Teal, size = 38)
+                    Spacer(Modifier.width(11.dp))
+                    Text("Editor", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
                 Column {
                     Text(
@@ -4089,10 +4461,18 @@ fun SettingsPane(
             }
         }
 
+        SectionLabel("Providers & API keys")
+        Text(
+            "Works with OpenAI, OpenRouter, Groq, Together, DeepSeek, local " +
+                "Ollama / LM Studio, or any endpoint that speaks the OpenAI " +
+                "chat API. Replies stream in live, step by step.",
+            color = Muted, fontSize = 13.sp
+        )
+
         // Provider card
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -4101,10 +4481,9 @@ fun SettingsPane(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Link, contentDescription = null,
-                        tint = Sky, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text("Connection", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    IconChip(Icons.Filled.Link, Sky, size = 38)
+                    Spacer(Modifier.width(11.dp))
+                    Text("Provider connection", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
                 Text("Provider presets", fontSize = 13.sp,
                     fontWeight = FontWeight.Bold, color = Muted)
@@ -4147,7 +4526,7 @@ fun SettingsPane(
                         Text("With or without /v1 both work. Local example: http://192.168.1.10:11434/v1")
                     },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(16.dp)
                 )
                 AnimatedVisibility(baseUrl.isNotBlank()) {
                     Text("Will call: ${AiClient.normalizeBase(baseUrl)}/chat/completions",
@@ -4172,7 +4551,7 @@ fun SettingsPane(
                         }
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(16.dp)
                 )
             }
         }
@@ -4180,7 +4559,7 @@ fun SettingsPane(
         // Model card
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -4189,10 +4568,9 @@ fun SettingsPane(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Tune, contentDescription = null,
-                        tint = Violet, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text("Model", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    IconChip(Icons.Filled.Tune, Violet, size = 38)
+                    Spacer(Modifier.width(11.dp))
+                    Text("Model", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
@@ -4200,11 +4578,11 @@ fun SettingsPane(
                         label = { Text("Model") },
                         placeholder = { Text("gpt-4o-mini") },
                         singleLine = true, modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     )
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(onClick = { fetchModels(testOnly = false) },
-                        enabled = !working, shape = RoundedCornerShape(14.dp)) {
+                        enabled = !working, shape = RoundedCornerShape(16.dp)) {
                         Text("Fetch models")
                     }
                 }
@@ -4225,7 +4603,7 @@ fun SettingsPane(
                             "once with this model on the same provider and key.")
                     },
                     singleLine = true, modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(16.dp)
                 )
                 if (models.isNotEmpty()) {
                     TextButton(onClick = {
@@ -4284,12 +4662,26 @@ fun SettingsPane(
             }
         }
 
+        SectionLabel("About")
+
         Card(colors = CardDefaults.cardColors(containerColor = Surface1),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(24.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
             modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconChip(Icons.Filled.AutoAwesome, Teal, size = 42)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Aprax Code 1.5", fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp)
+                        Text("Agent-first coding on your phone. " +
+                            "Bring your own provider.",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                }
+                HorizontalDivider(color = CardBorder)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Lock, contentDescription = null,
                         tint = Teal, modifier = Modifier.size(18.dp))
