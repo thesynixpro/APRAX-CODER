@@ -428,7 +428,7 @@ fun SearchInFolderDialog(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "Searching (up to 2,000 files)…",
-                            fontSize = 13.sp, color = mutedC,
+                            fontSize = 13.sp, color = Muted,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { cancelledFlag.set(true); job?.cancel(); searching = false }) {
@@ -439,7 +439,7 @@ fun SearchInFolderDialog(
                     Text(
                         if (results.isEmpty()) "No matches found."
                         else "${results.size} match(es). Tap a file to open it.",
-                        fontSize = 13.sp, color = mutedC
+                        fontSize = 13.sp, color = Muted
                     )
                 }
                 if (results.isNotEmpty()) {
@@ -450,7 +450,7 @@ fun SearchInFolderDialog(
                                     .padding(vertical = 4.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
-                                        surf2C.copy(alpha = 0.45f)
+                                        Surface2.copy(alpha = 0.45f)
                                     )
                                     .clickable {
                                         if (!hit.node.isDirectory) {
@@ -469,18 +469,18 @@ fun SearchInFolderDialog(
                                 )
                                 Text(
                                     hit.path, fontSize = 11.sp,
-                                    color = mutedC,
+                                    color = Muted,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                                 if (hit.snippet.isNotBlank()) {
                                     Text(
                                         hit.snippet, fontSize = 12.sp,
-                                        color = mutedC,
+                                        color = Muted,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            HorizontalDivider(color = surf2C)
+                            HorizontalDivider(color = Surface2)
                         }
                     }
                 }
@@ -524,8 +524,8 @@ fun SortDialog(
                         modifier = Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(
-                                if (mode == id) accentC.copy(alpha = 0.14f)
-                                else surfC
+                                if (mode == id) Teal.copy(alpha = 0.14f)
+                                else Surface1
                             )
                             .clickable { mode = id }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -535,15 +535,15 @@ fun SortDialog(
                             label, fontSize = 14.sp,
                             fontWeight = if (mode == id) FontWeight.Bold
                             else FontWeight.Normal,
-                            color = if (mode == id) accentC
-                            else textC,
+                            color = if (mode == id) Teal
+                            else TextMain,
                             modifier = Modifier.weight(1f)
                         )
                         if (mode == id) {
                             Text(
                                 if (ascending) "A to Z / small to large"
                                 else "Z to A / large to small",
-                                fontSize = 11.sp, color = mutedC
+                                fontSize = 11.sp, color = Muted
                             )
                         }
                     }
@@ -603,12 +603,12 @@ fun NewProjectDialog(
                         modifier = Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(
-                                if (isSelected) accentC.copy(alpha = 0.14f)
-                                else surf2C.copy(alpha = 0.5f)
+                                if (isSelected) Teal.copy(alpha = 0.14f)
+                                else Surface2.copy(alpha = 0.5f)
                             )
                             .border(
                                 1.dp,
-                                if (isSelected) accentC else borderC,
+                                if (isSelected) Teal else CardBorder,
                                 RoundedCornerShape(18.dp)
                             )
                             .clickable { selected = template }
@@ -617,12 +617,12 @@ fun NewProjectDialog(
                         Text(
                             template.name, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSelected) accentC
-                            else textC
+                            color = if (isSelected) Teal
+                            else TextMain
                         )
                         Text(
                             template.description, fontSize = 12.sp,
-                            color = mutedC
+                            color = Muted
                         )
                     }
                 }
@@ -659,7 +659,7 @@ fun ChatHistoryDialog(
                 Text(
                     "No saved sessions yet. Tap \"New session\" to archive " +
                         "the current conversation here.",
-                    color = mutedC, fontSize = 13.sp
+                    color = Muted, fontSize = 13.sp
                 )
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
@@ -669,7 +669,7 @@ fun ChatHistoryDialog(
                                 .padding(vertical = 4.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(
-                                    surf2C.copy(alpha = 0.45f)
+                                    Surface2.copy(alpha = 0.45f)
                                 )
                                 .clickable { onLoad(session); onDismiss() }
                                 .padding(vertical = 10.dp, horizontal = 12.dp),
@@ -677,7 +677,7 @@ fun ChatHistoryDialog(
                         ) {
                             Icon(
                                 Icons.Filled.History, contentDescription = null,
-                                tint = accentC, modifier = Modifier.size(20.dp)
+                                tint = Teal, modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -690,19 +690,19 @@ fun ChatHistoryDialog(
                                     format.format(Date(session.createdAt)) +
                                         "  •  ${session.messages.size} messages",
                                     fontSize = 11.sp,
-                                    color = mutedC
+                                    color = Muted
                                 )
                             }
                             IconButton(onClick = { onDelete(session) }) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = "Delete session",
-                                    tint = mutedC,
+                                    tint = Muted,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
-                        HorizontalDivider(color = surf2C)
+                        HorizontalDivider(color = Surface2)
                     }
                 }
             }
