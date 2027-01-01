@@ -43,6 +43,22 @@ same APK installs on 32-bit and 64-bit ARM phones and on x86 devices.
     context.
   - If the reply contains a code block, one tap to **Apply to editor**
     (with confirmation), **Insert at cursor**, or **Copy code**.
+- **Editor tools**: find & replace (match count, next/previous, replace,
+  replace all, case toggle), undo/redo, go to line, share file, and
+  persisted editor settings (font size, word wrap, line numbers,
+  autosave).
+- **File tools**: sorting (name/size/date/type), recursive search in the
+  folder by name and content, recent files, new projects from templates
+  (HTML, Python, Node.js, Markdown notes), and ZIP export/import with
+  zip-slip protection (existing files are never overwritten on import).
+- **AI extras**: one-tap provider presets (OpenAI, OpenRouter, Groq,
+  DeepSeek, Together, Mistral, xAI, Cerebras, Fireworks, local Ollama /
+  LM Studio), an optional fallback model that is retried automatically
+  when the main model fails, chat sessions with history, and chat
+  export/import (Markdown/JSON/text). The current chat is kept across
+  restarts.
+- **In-app browser** tab for docs while you code: address/search bar,
+  back/forward/reload/stop, loading progress, desktop-mode toggle.
 - **Dark developer UI**, vector icons only, lightweight animations that
   respect the system "remove animations" setting, and a responsive layout:
   bottom navigation on phones, side-by-side files + editor on tablets,

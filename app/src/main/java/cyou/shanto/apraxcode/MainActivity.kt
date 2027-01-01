@@ -89,6 +89,17 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Redo
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
@@ -112,6 +123,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -138,6 +150,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -155,6 +168,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -168,6 +182,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -452,6 +467,7 @@ enum class Screen(val label: String, val icon: ImageVector) {
     Files("Files", Icons.Filled.FolderOpen),
     Editor("Code", Icons.Filled.Code),
     Ai("AI", Icons.Filled.AutoAwesome),
+    Browser("Browser", Icons.Filled.Public),
     Settings("Settings", Icons.Filled.Settings)
 }
 
@@ -460,6 +476,69 @@ class TabState(val uri: Uri, val documentId: String, name: String, initial: Stri
     var value by mutableStateOf(TextFieldValue(initial))
     var savedText by mutableStateOf(initial)
     val dirty: Boolean get() = value.text != savedText
+
+    // Undo/redo history (text snapshots, capped). Typing bursts coalesce:
+    // a snapshot is taken at most every 800 ms, or immediately for large
+    // changes (paste, AI apply, replace-all) so those undo in one step.
+    private val undoStack = ArrayDeque<String>()
+    private val redoStack = ArrayDeque<String>()
+    private var lastSnapshotAt = 0L
+    var canUndo by mutableStateOf(false)
+        private set
+    var canRedo by mutableStateOf(false)
+        private set
+
+    private fun refreshHistoryFlags() {
+        canUndo = undoStack.isNotEmpty()
+        canRedo = redoStack.isNotEmpty()
+    }
+
+    /** Single entry point for every text change (typing, find/replace,
+     *  AI apply/insert). Selection-only changes never touch history. */
+    fun edit(newValue: TextFieldValue) {
+        if (newValue.text == value.text) {
+            value = newValue
+            return
+        }
+        val now = System.currentTimeMillis()
+        val bigChange = kotlin.math.abs(newValue.text.length - value.text.length) > 40
+        if (bigChange || now - lastSnapshotAt >= 800L || undoStack.isEmpty()) {
+            undoStack.addLast(value.text)
+            while (undoStack.size > 100) undoStack.removeFirst()
+            lastSnapshotAt = now
+        }
+        redoStack.clear()
+        value = newValue
+        refreshHistoryFlags()
+    }
+
+    fun undo() {
+        val previous = undoStack.removeLastOrNull() ?: return
+        redoStack.addLast(value.text)
+        while (redoStack.size > 100) redoStack.removeFirst()
+        value = TextFieldValue(
+            previous,
+            selection = TextRange(
+                value.selection.start.coerceIn(0, previous.length)
+            )
+        )
+        lastSnapshotAt = 0L
+        refreshHistoryFlags()
+    }
+
+    fun redo() {
+        val next = redoStack.removeLastOrNull() ?: return
+        undoStack.addLast(value.text)
+        while (undoStack.size > 100) undoStack.removeFirst()
+        value = TextFieldValue(
+            next,
+            selection = TextRange(
+                value.selection.start.coerceIn(0, next.length)
+            )
+        )
+        lastSnapshotAt = 0L
+        refreshHistoryFlags()
+    }
 }
 
 data class ChatMsg(
@@ -517,6 +596,9 @@ fun AppRoot() {
 
     var screen by remember { mutableStateOf(Screen.Files) }
     var settings by remember { mutableStateOf(store.load()) }
+    var editorSettings by remember { mutableStateOf(store.loadEditorSettings()) }
+    var fileSort by remember { mutableStateOf(store.loadFileSort()) }
+    var recents by remember { mutableStateOf(RecentStore.load(context)) }
     var appearance by remember { mutableStateOf(store.loadAppearance()) }
     val systemDark = isSystemInDarkTheme()
     LaunchedEffect(appearance, systemDark) {
@@ -538,7 +620,15 @@ fun AppRoot() {
     var activeTab by remember { mutableStateOf(0) }
     val currentTab: TabState? = tabs.getOrNull(activeTab)
 
-    val chat = remember { mutableStateListOf<ChatMsg>() }
+    val chat = remember {
+        mutableStateListOf<ChatMsg>().apply { addAll(ChatStore.loadCurrent(context)) }
+    }
+    // Persist the in-progress conversation so it survives app restarts.
+    LaunchedEffect(Unit) {
+        snapshotFlow { chat.toList() }.collect { messages ->
+            ChatStore.saveCurrent(context, messages)
+        }
+    }
     var aiBusy by remember { mutableStateOf(false) }
     val aiActivity = remember { AiActivityState() }
 
@@ -602,11 +692,12 @@ fun AppRoot() {
         if (rootUri != null && stack.isNotEmpty()) refreshFiles()
     }
 
-    fun openFile(node: DocNode) {
+    fun openFile(node: DocNode, fromRecent: Boolean = false) {
         val existing = tabs.indexOfFirst { it.documentId == node.documentId }
         if (existing >= 0) {
             activeTab = existing
             screen = Screen.Editor
+            recents = RecentStore.record(context, node)
             return
         }
         scope.launch {
@@ -615,22 +706,41 @@ fun AppRoot() {
                 tabs.add(TabState(node.uri, node.documentId, node.name, text))
                 activeTab = tabs.lastIndex
                 screen = Screen.Editor
+                recents = RecentStore.record(context, node)
             } catch (e: SecurityException) {
-                folderLost = true
-                screen = Screen.Files
+                if (fromRecent) {
+                    recents = recents.filter { it.documentId != node.documentId }
+                    RecentStore.save(context, recents)
+                    dialogMessage = "\"${node.name}\" is no longer accessible " +
+                        "(moved, deleted, or folder access was revoked). " +
+                        "It was removed from Recent files."
+                } else {
+                    folderLost = true
+                    screen = Screen.Files
+                }
             } catch (e: Exception) {
                 dialogMessage = e.message ?: "Could not open this file."
             }
         }
     }
 
-    fun saveTab(tab: TabState) {
+    fun openRecent(recent: RecentFile) {
+        openFile(
+            DocNode(
+                recent.documentId, recent.name,
+                SafRepo.mimeForName(recent.name), -1L, Uri.parse(recent.uri)
+            ),
+            fromRecent = true
+        )
+    }
+
+    fun saveTab(tab: TabState, silent: Boolean = false) {
         scope.launch {
             try {
                 val text = tab.value.text
                 withContext(Dispatchers.IO) { SafRepo.writeText(resolver, tab.uri, text) }
                 tab.savedText = text
-                snack("Saved ${tab.name}")
+                if (!silent) snack("Saved ${tab.name}")
                 refreshFiles()
             } catch (e: SecurityException) {
                 folderLost = true
@@ -638,6 +748,17 @@ fun AppRoot() {
             } catch (e: Exception) {
                 dialogMessage = "Save failed.\n\n${e.message ?: e.javaClass.simpleName}"
             }
+        }
+    }
+
+    // Autosave: save the active dirty tab after ~2 s without edits.
+    LaunchedEffect(
+        currentTab?.documentId, currentTab?.value?.text, editorSettings.autosave
+    ) {
+        val tab = currentTab
+        if (editorSettings.autosave && tab != null && tab.dirty) {
+            delay(2000)
+            if (tab.dirty) saveTab(tab, silent = true)
         }
     }
 
@@ -681,6 +802,7 @@ fun AppRoot() {
                                             } ?: "No file open"
                                             Screen.Ai -> if (aiBusy) "AI is working\u2026"
                                                 else settings.model.ifBlank { "Set up your AI provider" }
+                                            Screen.Browser -> "Docs and web, next to your code"
                                             Screen.Settings -> "OpenAI-compatible provider"
                                         },
                                         fontSize = 12.sp, color = Muted,
@@ -765,6 +887,16 @@ fun AppRoot() {
                                 while (stack.size > index + 1) stack.removeAt(stack.lastIndex)
                             },
                             onOpenFile = { openFile(it) },
+                            fileSort = fileSort,
+                            onFileSortChange = {
+                                fileSort = it; store.saveFileSort(it)
+                            },
+                            recents = recents,
+                            onOpenRecent = { openRecent(it) },
+                            onClearRecents = {
+                                recents = emptyList()
+                                RecentStore.save(context, recents)
+                            },
                             onChanged = { refreshFiles() },
                             onError = { dialogMessage = it },
                             snack = { snack(it) }
@@ -784,6 +916,10 @@ fun AppRoot() {
                             onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
                             appearance = appearance,
                             onAppearanceChange = { updateAppearance(it) },
+                            editorSettings = editorSettings,
+                            onEditorSettingsChange = {
+                                editorSettings = it; store.saveEditorSettings(it)
+                            },
                             chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                             rootUri = rootUri,
                             onAiBusy = { aiBusy = it },
@@ -805,6 +941,16 @@ fun AppRoot() {
                                     while (stack.size > index + 1) stack.removeAt(stack.lastIndex)
                                 },
                                 onOpenFile = { openFile(it) },
+                                fileSort = fileSort,
+                                onFileSortChange = {
+                                    fileSort = it; store.saveFileSort(it)
+                                },
+                                recents = recents,
+                                onOpenRecent = { openRecent(it) },
+                                onClearRecents = {
+                                    recents = emptyList()
+                                    RecentStore.save(context, recents)
+                                },
                                 onChanged = { refreshFiles() },
                                 onError = { dialogMessage = it },
                                 snack = { snack(it) }
@@ -823,6 +969,10 @@ fun AppRoot() {
                                 onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
                                 appearance = appearance,
                                 onAppearanceChange = { updateAppearance(it) },
+                                editorSettings = editorSettings,
+                                onEditorSettingsChange = {
+                                    editorSettings = it; store.saveEditorSettings(it)
+                                },
                                 chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                             rootUri = rootUri,
                                 onAiBusy = { aiBusy = it },
@@ -859,6 +1009,8 @@ fun ContentPane(
     settings: AiSettings, onSettingsSaved: (AiSettings) -> Unit,
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
+    editorSettings: EditorSettings = EditorSettings(),
+    onEditorSettingsChange: (EditorSettings) -> Unit = {},
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
     aiActivity: AiActivityState, rootUri: Uri? = null,
     goSettings: () -> Unit, goFiles: () -> Unit,
@@ -876,8 +1028,10 @@ fun ContentPane(
             Screen.Editor, Screen.Files -> EditorPane(
                 tabs = tabs, activeTab = activeTab, onSelectTab = onSelectTab,
                 onCloseTab = onCloseTab, onSave = onSave, goFiles = goFiles,
-                rootUri = rootUri
+                rootUri = rootUri, editorSettings = editorSettings,
+                snack = snack
             )
+            Screen.Browser -> BrowserPane()
             Screen.Ai -> AiPane(
                 settings = settings, tab = tabs.getOrNull(activeTab),
                 chat = chat, busy = aiBusy, onBusy = onAiBusy,
@@ -888,6 +1042,8 @@ fun ContentPane(
             Screen.Settings -> SettingsPane(
                 settings = settings, onSaved = onSettingsSaved,
                 appearance = appearance, onAppearanceChange = onAppearanceChange,
+                editorSettings = editorSettings,
+                onEditorSettingsChange = onEditorSettingsChange,
                 snack = snack, onError = onError
             )
         }
@@ -914,7 +1070,12 @@ fun FilesPane(
     entries: List<DocNode>, loading: Boolean, folderLost: Boolean,
     onPickFolder: () -> Unit, onNavigate: (DocNode) -> Unit,
     onBreadcrumb: (Int) -> Unit, onOpenFile: (DocNode) -> Unit,
-    onChanged: () -> Unit, onError: (String) -> Unit, snack: (String) -> Unit
+    onChanged: () -> Unit, onError: (String) -> Unit, snack: (String) -> Unit,
+    fileSort: FileSort = FileSort(),
+    onFileSortChange: (FileSort) -> Unit = {},
+    recents: List<RecentFile> = emptyList(),
+    onOpenRecent: (RecentFile) -> Unit = {},
+    onClearRecents: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val resolver = context.contentResolver
@@ -924,6 +1085,60 @@ fun FilesPane(
     var renameTarget by remember { mutableStateOf<DocNode?>(null) }
     var renameName by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<DocNode?>(null) }
+    var paneMenu by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
+    var showProject by remember { mutableStateOf(false) }
+    var zipBusy by remember { mutableStateOf<String?>(null) }
+    val sortedEntries = remember(entries, fileSort) { sortEntries(entries, fileSort) }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val root = rootUri
+        val folderId = stack.lastOrNull()?.first
+        if (uri != null && root != null && folderId != null) {
+            zipBusy = "Exporting ZIP\u2026"
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        exportFolderZip(resolver, root, folderId, uri)
+                    }
+                    snack("ZIP exported: ${result.files} file(s), " +
+                        SafRepo.formatSize(result.bytes))
+                } catch (e: Exception) {
+                    onError("ZIP export failed.\n\n${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    zipBusy = null
+                }
+            }
+        }
+    }
+    val importZipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val root = rootUri
+        val folderId = stack.lastOrNull()?.first
+        if (uri != null && root != null && folderId != null) {
+            zipBusy = "Importing ZIP\u2026"
+            scope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        importZip(resolver, root, folderId, uri)
+                    }
+                    snack("ZIP imported: ${result.files} file(s)" +
+                        if (result.skipped > 0)
+                            ", ${result.skipped} skipped (already exist or unsafe path)"
+                        else "")
+                    onChanged()
+                } catch (e: Exception) {
+                    onError("ZIP import failed.\n\n${e.message ?: e.javaClass.simpleName}")
+                } finally {
+                    zipBusy = null
+                }
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().background(Bg)) {
         if (rootUri == null || folderLost) {
@@ -1008,8 +1223,99 @@ fun FilesPane(
             IconButton(onClick = onPickFolder) {
                 Icon(Icons.Filled.FolderOpen, contentDescription = "Change folder")
             }
+            Box {
+                IconButton(onClick = { paneMenu = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Folder actions",
+                        tint = Muted)
+                }
+                DropdownMenu(expanded = paneMenu, onDismissRequest = { paneMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Search in folder") },
+                        leadingIcon = { Icon(Icons.Filled.Search, null) },
+                        onClick = { paneMenu = false; showSearch = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sort files") },
+                        leadingIcon = { Icon(Icons.Filled.Sort, null) },
+                        onClick = { paneMenu = false; showSort = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("New project from template") },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, null) },
+                        onClick = { paneMenu = false; showProject = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Export folder as ZIP") },
+                        leadingIcon = { Icon(Icons.Filled.Archive, null) },
+                        onClick = {
+                            paneMenu = false
+                            val folderName = stack.lastOrNull()?.second ?: "project"
+                            exportZipLauncher.launch("$folderName.zip")
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Import ZIP here") },
+                        leadingIcon = { Icon(Icons.Filled.Download, null) },
+                        onClick = {
+                            paneMenu = false
+                            importZipLauncher.launch(arrayOf("*/*"))
+                        }
+                    )
+                }
+            }
         }
         HorizontalDivider(color = CardBorder)
+
+        zipBusy?.let { label ->
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .background(Surface1)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp), color = Teal, strokeWidth = 2.dp
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(label, fontSize = 13.sp, color = Muted)
+            }
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(), color = Teal,
+                trackColor = Surface2
+            )
+        }
+
+        if (recents.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.History, contentDescription = null,
+                    tint = Muted, modifier = Modifier.size(16.dp))
+                Text("Recent", fontSize = 12.sp, color = Muted,
+                    fontWeight = FontWeight.Bold)
+                recents.forEach { recent ->
+                    Box(
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                            .background(Surface2)
+                            .border(1.dp, CardBorder, RoundedCornerShape(50))
+                            .clickable { onOpenRecent(recent) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(recent.name, fontSize = 12.sp, color = TextMain,
+                            maxLines = 1)
+                    }
+                }
+                IconButton(onClick = onClearRecents, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Filled.Close, contentDescription = "Clear recent files",
+                        tint = Muted, modifier = Modifier.size(15.dp))
+                }
+            }
+            HorizontalDivider(color = CardBorder)
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (loading && entries.isEmpty()) {
@@ -1032,7 +1338,7 @@ fun FilesPane(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(entries, key = { it.documentId }) { node ->
+                    items(sortedEntries, key = { it.documentId }) { node ->
                         val (icon, tint) = fileIcon(node)
                         var menu by remember(node.documentId) { mutableStateOf(false) }
                         Row(
@@ -1077,6 +1383,32 @@ fun FilesPane(
                                             renameName = node.name
                                         }
                                     )
+                                    if (!node.isDirectory) {
+                                        DropdownMenuItem(
+                                            text = { Text("Share") },
+                                            leadingIcon = { Icon(Icons.Filled.Share, null) },
+                                            onClick = {
+                                                menu = false
+                                                scope.launch {
+                                                    try {
+                                                        val textLike =
+                                                            node.extension in CODE_EXTENSIONS ||
+                                                                node.mimeType.startsWith("text/")
+                                                        if (textLike && node.size in 0..(512L * 1024L)) {
+                                                            val text = withContext(Dispatchers.IO) {
+                                                                SafRepo.readText(resolver, node)
+                                                            }
+                                                            shareText(context, node.name, text)
+                                                        } else {
+                                                            shareUri(context, node)
+                                                        }
+                                                    } catch (e: Exception) {
+                                                        onError("Could not share \"${node.name}\".\n\n${e.message ?: ""}")
+                                                    }
+                                                }
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Delete") },
                                         leadingIcon = { Icon(Icons.Filled.Delete, null) },
@@ -1200,6 +1532,45 @@ fun FilesPane(
             }
         )
     }
+
+    if (showSearch && rootUri != null) {
+        SearchInFolderDialog(
+            rootUri = rootUri,
+            rootDocId = stack.firstOrNull()?.first
+                ?: SafRepo.rootDocumentId(rootUri),
+            onOpenFile = onOpenFile,
+            onDismiss = { showSearch = false }
+        )
+    }
+    if (showSort) {
+        SortDialog(
+            current = fileSort,
+            onPick = onFileSortChange,
+            onDismiss = { showSort = false }
+        )
+    }
+    if (showProject && rootUri != null) {
+        val projectRoot = rootUri
+        NewProjectDialog(
+            onCreate = { template, name ->
+                scope.launch {
+                    try {
+                        val parent = stack.lastOrNull()?.first
+                            ?: throw IllegalStateException("No folder selected.")
+                        val main = withContext(Dispatchers.IO) {
+                            createProjectTemplate(resolver, projectRoot, parent, name, template)
+                        }
+                        snack("Project \"$name\" created from ${template.name}")
+                        onChanged()
+                        if (main != null) onOpenFile(main)
+                    } catch (e: Exception) {
+                        onError("Could not create the project.\n\n${e.message ?: ""}")
+                    }
+                }
+            },
+            onDismiss = { showProject = false }
+        )
+    }
 }
 
 @Composable
@@ -1207,12 +1578,153 @@ fun EditorPane(
     tabs: MutableList<TabState>, activeTab: Int,
     onSelectTab: (Int) -> Unit, onCloseTab: (Int) -> Unit,
     onSave: (TabState) -> Unit, goFiles: () -> Unit,
-    rootUri: Uri? = null
+    rootUri: Uri? = null,
+    editorSettings: EditorSettings = EditorSettings(),
+    snack: (String) -> Unit = {}
 ) {
     var closeConfirm by remember { mutableStateOf<Int?>(null) }
     var preview by remember { mutableStateOf<Pair<String, String>?>(null) }
     val tab = tabs.getOrNull(activeTab)
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val vScroll = remember(tab?.documentId) { ScrollState(0) }
+    val hScroll = remember(tab?.documentId) { ScrollState(0) }
+
+    // Find & replace state
+    var showFind by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var findCaseSensitive by remember { mutableStateOf(false) }
+    var matchPos by remember(tab?.documentId) { mutableStateOf(-1) }
+    var showGoto by remember { mutableStateOf(false) }
+    var gotoText by remember { mutableStateOf("") }
+
+    val findMatches = remember(tab?.value?.text, findQuery, findCaseSensitive) {
+        val text = tab?.value?.text ?: ""
+        if (findQuery.isEmpty() || text.isEmpty()) {
+            emptyList()
+        } else {
+            val haystack = if (findCaseSensitive) text else text.lowercase()
+            val needle = if (findCaseSensitive) findQuery else findQuery.lowercase()
+            val out = mutableListOf<Int>()
+            var from = 0
+            while (from <= haystack.length - needle.length) {
+                val idx = haystack.indexOf(needle, from)
+                if (idx < 0) break
+                out += idx
+                from = idx + maxOf(1, needle.length)
+                if (out.size >= 5000) break
+            }
+            out
+        }
+    }
+
+    fun scrollToOffset(offset: Int) {
+        val t = tab ?: return
+        val safe = offset.coerceIn(0, t.value.text.length)
+        val line = t.value.text.take(safe).count { it == '\n' }
+        val linePx = with(density) {
+            (editorSettings.fontSizeSp * 1.43f).sp.toPx()
+        }
+        scope.launch {
+            vScroll.animateScrollTo(maxOf(0, ((line - 2) * linePx).toInt()))
+        }
+    }
+
+    fun selectMatch(index: Int) {
+        val t = tab ?: return
+        if (findMatches.isEmpty()) return
+        val wrapped = ((index % findMatches.size) + findMatches.size) % findMatches.size
+        matchPos = wrapped
+        val start = findMatches[wrapped]
+        t.edit(
+            t.value.copy(
+                selection = TextRange(start, start + findQuery.length)
+            )
+        )
+        scrollToOffset(start)
+    }
+
+    fun findNext() {
+        val t = tab ?: return
+        if (findMatches.isEmpty()) return
+        val cursor = t.value.selection.start
+        val next = findMatches.indexOfFirst { it > cursor }
+        selectMatch(if (next >= 0) next else 0)
+    }
+
+    fun findPrevious() {
+        val t = tab ?: return
+        if (findMatches.isEmpty()) return
+        val cursor = t.value.selection.start
+        val prev = findMatches.indexOfLast { it < cursor }
+        selectMatch(if (prev >= 0) prev else findMatches.lastIndex)
+    }
+
+    fun replaceOne() {
+        val t = tab ?: return
+        if (findQuery.isEmpty()) return
+        val sel = t.value.selection
+        val selected = t.value.text.substring(
+            sel.start.coerceIn(0, t.value.text.length),
+            sel.end.coerceIn(0, t.value.text.length)
+        )
+        val isMatch = if (findCaseSensitive) selected == findQuery
+        else selected.equals(findQuery, ignoreCase = true)
+        if (!isMatch) {
+            findNext()
+            return
+        }
+        val newText = t.value.text.substring(0, sel.start) + replaceText +
+            t.value.text.substring(sel.end)
+        t.edit(
+            TextFieldValue(
+                newText,
+                selection = TextRange(sel.start + replaceText.length)
+            )
+        )
+        snack("Replaced 1 match")
+    }
+
+    fun replaceAll() {
+        val t = tab ?: return
+        if (findQuery.isEmpty() || findMatches.isEmpty()) return
+        val count = findMatches.size
+        val newText = if (findCaseSensitive) {
+            t.value.text.replace(findQuery, replaceText)
+        } else {
+            Regex(Regex.escape(findQuery), RegexOption.IGNORE_CASE)
+                .replace(t.value.text) { replaceText }
+        }
+        t.edit(
+            TextFieldValue(
+                newText,
+                selection = TextRange(
+                    t.value.selection.start.coerceIn(0, newText.length)
+                )
+            )
+        )
+        matchPos = -1
+        snack("Replaced $count match(es)")
+    }
+
+    fun goToLine(lineNumber: Int) {
+        val t = tab ?: return
+        val text = t.value.text
+        val totalLines = text.count { it == '\n' } + 1
+        val target = lineNumber.coerceIn(1, totalLines)
+        var offset = 0
+        var line = 1
+        while (line < target && offset < text.length) {
+            val next = text.indexOf('\n', offset)
+            if (next < 0) { offset = text.length; break }
+            offset = next + 1
+            line++
+        }
+        t.edit(t.value.copy(selection = TextRange(offset)))
+        scrollToOffset(offset)
+    }
 
     preview?.let { (name, html) ->
         val previewTab = tab
@@ -1329,10 +1841,55 @@ fun EditorPane(
             ) {
                 Text(
                     "${languageOf(tab.name)}  •  ${tab.value.text.count { it == '\n' } + 1} lines" +
-                        if (tab.dirty) "  •  unsaved changes" else "  •  saved",
+                        if (tab.dirty) "  •  unsaved" else "  •  saved",
                     fontSize = 12.sp, color = if (tab.dirty) Amber else Muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = { tab.undo() }, enabled = tab.canUndo,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Filled.Undo, contentDescription = "Undo",
+                        tint = if (tab.canUndo) TextMain else Muted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(19.dp))
+                }
+                IconButton(
+                    onClick = { tab.redo() }, enabled = tab.canRedo,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Filled.Redo, contentDescription = "Redo",
+                        tint = if (tab.canRedo) TextMain else Muted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(19.dp))
+                }
+                IconButton(
+                    onClick = { showFind = !showFind },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Filled.Search, contentDescription = "Find and replace",
+                        tint = if (showFind) Teal else TextMain,
+                        modifier = Modifier.size(19.dp))
+                }
+                TextButton(onClick = { gotoText = ""; showGoto = true }) {
+                    Text("Go to line", fontSize = 12.sp)
+                }
+                IconButton(
+                    onClick = {
+                        if (tab.value.text.length <= 512_000) {
+                            shareText(context, tab.name, tab.value.text)
+                        } else {
+                            shareUri(
+                                context,
+                                DocNode(tab.documentId, tab.name,
+                                    SafRepo.mimeForName(tab.name), -1L, tab.uri)
+                            )
+                        }
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = "Share file",
+                        tint = TextMain, modifier = Modifier.size(18.dp))
+                }
                 if (tab.name.substringAfterLast('.', "").lowercase()
                         in setOf("html", "htm")) {
                     GradientButton("Preview", Icons.Filled.Visibility,
@@ -1349,17 +1906,127 @@ fun EditorPane(
             }
             HorizontalDivider(color = Surface2)
 
+            if (showFind) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().background(Surface1)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = findQuery,
+                            onValueChange = { findQuery = it; matchPos = -1 },
+                            label = { Text("Find") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                findQuery.isEmpty() -> ""
+                                findMatches.isEmpty() -> "0 matches"
+                                matchPos in findMatches.indices ->
+                                    "${matchPos + 1}/${findMatches.size}"
+                                else -> "${findMatches.size} match(es)"
+                            },
+                            fontSize = 12.sp,
+                            color = if (findQuery.isNotEmpty() && findMatches.isEmpty())
+                                RedSoft else Muted
+                        )
+                        IconButton(onClick = { findPrevious() },
+                            enabled = findMatches.isNotEmpty(),
+                            modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowUp,
+                                contentDescription = "Previous match",
+                                tint = TextMain, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { findNext() },
+                            enabled = findMatches.isNotEmpty(),
+                            modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Next match",
+                                tint = TextMain, modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { showFind = false },
+                            modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.Close,
+                                contentDescription = "Close find bar",
+                                tint = Muted, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = replaceText,
+                            onValueChange = { replaceText = it },
+                            label = { Text("Replace with") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (findCaseSensitive) Teal.copy(alpha = 0.18f)
+                                    else Surface2
+                                )
+                                .border(1.dp,
+                                    if (findCaseSensitive) Teal else CardBorder,
+                                    RoundedCornerShape(10.dp))
+                                .clickable {
+                                    findCaseSensitive = !findCaseSensitive
+                                    matchPos = -1
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text("Aa", fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (findCaseSensitive) Teal else Muted)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { replaceOne() },
+                            enabled = findMatches.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Filled.SwapHoriz, contentDescription = null,
+                                modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Replace", fontSize = 13.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { replaceAll() },
+                            enabled = findMatches.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text("Replace all", fontSize = 13.sp) }
+                        Text(
+                            if (findCaseSensitive) "Case-sensitive"
+                            else "Case-insensitive (Aa to toggle)",
+                            fontSize = 11.sp, color = Muted,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                    }
+                }
+                HorizontalDivider(color = CardBorder)
+            }
+
             val text = tab.value.text
             val lineCount = remember(text) { text.count { it == '\n' } + 1 }
             val longest = remember(text) {
                 if (text.length > HIGHLIGHT_MAX_CHARS) 120
                 else text.lineSequence().maxOfOrNull { it.length } ?: 0
             }
-            val editorWidth = maxOf(320, minOf(4000, (longest * 8.6f).toInt() + 48)).dp
+            val fontSizeSp = editorSettings.fontSizeSp.coerceIn(11f, 20f)
+            val editorWidth = maxOf(
+                320,
+                minOf(6000, (longest * fontSizeSp * 0.62f).toInt() + 48)
+            ).dp
             val gutterWidth = (28 + lineCount.toString().length * 9).dp
-            val lineHeight = 20.sp
+            val lineHeight = (fontSizeSp * 1.43f).sp
             val codeStyle = TextStyle(
-                fontFamily = FontFamily.Monospace, fontSize = 14.sp,
+                fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp,
                 lineHeight = lineHeight, color = Color(0xFFE2E8F0)
             )
             val highlight = remember(tab.name) {
@@ -1370,23 +2037,38 @@ fun EditorPane(
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth()
                     .background(Color(0xFF0A0F16))
-                    .verticalScroll(remember(tab.documentId) { ScrollState(0) })
+                    .verticalScroll(vScroll)
                     .padding(vertical = 10.dp)
             ) {
-                Text(
-                    text = (1..lineCount).joinToString("\n"),
-                    style = codeStyle.copy(color = Color(0xFF475569), textAlign = TextAlign.End),
-                    modifier = Modifier.width(gutterWidth).padding(end = 10.dp)
-                )
-                Box(modifier = Modifier.weight(1f).horizontalScroll(remember(tab.documentId) { ScrollState(0) })) {
+                if (editorSettings.showLineNumbers) {
+                    Text(
+                        text = (1..lineCount).joinToString("\n"),
+                        style = codeStyle.copy(
+                            color = Color(0xFF475569), textAlign = TextAlign.End
+                        ),
+                        modifier = Modifier.width(gutterWidth).padding(end = 10.dp)
+                    )
+                } else {
+                    Spacer(Modifier.width(12.dp))
+                }
+                Box(
+                    modifier = if (editorSettings.wordWrap) {
+                        Modifier.weight(1f)
+                    } else {
+                        Modifier.weight(1f).horizontalScroll(hScroll)
+                    }
+                ) {
                     BasicTextField(
                         value = tab.value,
-                        onValueChange = { tab.value = it },
+                        onValueChange = { tab.edit(it) },
                         textStyle = codeStyle,
                         cursorBrush = SolidColor(Teal),
                         visualTransformation = highlight,
-                        modifier = Modifier.width(editorWidth)
-                            .padding(end = 16.dp)
+                        modifier = if (editorSettings.wordWrap) {
+                            Modifier.fillMaxWidth().padding(end = 16.dp)
+                        } else {
+                            Modifier.width(editorWidth).padding(end = 16.dp)
+                        }
                     )
                 }
             }
@@ -1398,16 +2080,58 @@ fun EditorPane(
                 Box(modifier = Modifier.size(8.dp).background(
                     if (tab.dirty) Amber else Teal, CircleShape))
                 Spacer(Modifier.width(8.dp))
+                val cursorOffset = tab.value.selection.start
+                    .coerceIn(0, tab.value.text.length)
+                val cursorLine = tab.value.text.take(cursorOffset)
+                    .count { it == '\n' } + 1
+                val cursorCol = cursorOffset -
+                    tab.value.text.lastIndexOf('\n', cursorOffset - 1)
                 Text(
-                    "${languageOf(tab.name)}  \u2022  $lineCount lines  \u2022  " +
-                        "${formatCount(tab.value.text.length)} chars",
-                    fontSize = 11.sp, color = Muted, modifier = Modifier.weight(1f)
+                    "${languageOf(tab.name)}  \u2022  Ln $cursorLine, Col $cursorCol" +
+                        "  \u2022  $lineCount lines  \u2022  " +
+                        "${formatCount(tab.value.text.length)} chars" +
+                        if (editorSettings.autosave) "  \u2022  autosave on" else "",
+                    fontSize = 11.sp, color = Muted, modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
                 Text(if (tab.dirty) "Unsaved" else "Saved",
                     fontSize = 11.sp, color = if (tab.dirty) Amber else Teal,
                     fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (showGoto && tab != null) {
+        val totalLines = tab.value.text.count { it == '\n' } + 1
+        AlertDialog(
+            onDismissRequest = { showGoto = false },
+            title = { Text("Go to line") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = gotoText,
+                        onValueChange = { input ->
+                            gotoText = input.filter { it.isDigit() }.take(7)
+                        },
+                        label = { Text("Line number (1\u2013$totalLines)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = gotoText.toIntOrNull() != null,
+                    onClick = {
+                        gotoText.toIntOrNull()?.let { goToLine(it) }
+                        showGoto = false
+                    }
+                ) { Text("Go") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGoto = false }) { Text("Cancel") }
+            }
+        )
     }
 
     closeConfirm?.let { idx ->
@@ -2287,10 +3011,60 @@ fun AiPane(
 ) {
     val scope = rememberAppScope()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     var includeFile by remember { mutableStateOf(true) }
     var applyConfirm by remember { mutableStateOf<String?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
+    var sessions by remember { mutableStateOf(ChatStore.loadSessions(context)) }
     val listState = rememberLazyListState()
+
+    val importChatLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val raw = withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("Could not open that file.")
+                        stream.use { inputStream ->
+                            val bytes = inputStream.readBytes()
+                            if (bytes.size > 2_000_000) throw IllegalStateException(
+                                "That file is larger than 2 MB and was not imported."
+                            )
+                            String(bytes, Charsets.UTF_8)
+                        }
+                    }
+                    val messages = ChatStore.parseImportedChat(raw)
+                    if (messages.isEmpty()) {
+                        snack("No chat messages found in that file")
+                    } else {
+                        ChatStore.archive(context, chat.toList())
+                        sessions = ChatStore.loadSessions(context)
+                        chat.clear()
+                        chat.addAll(messages)
+                        activity.visible = false
+                        snack("Imported ${messages.size} message(s); previous chat saved to History")
+                    }
+                } catch (e: Exception) {
+                    snack("Import failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    fun newChatSession() {
+        if (chat.isEmpty()) {
+            snack("This chat is already empty")
+            return
+        }
+        ChatStore.archive(context, chat.toList())
+        sessions = ChatStore.loadSessions(context)
+        chat.clear()
+        activity.visible = false
+        snack("Saved to History \u2014 new chat started")
+    }
 
     // Live elapsed timer while a request runs.
     LaunchedEffect(busy) {
@@ -2395,6 +3169,7 @@ fun AiPane(
                 val thinkSb = StringBuilder()
                 var lastUi = 0L
                 var usedFallback = false
+                var modelFallbackUsed = false
                 var answerStarted = false
                 fun pushThinkingUi() {
                     activity.thinkingText = synchronized(thinkSb) { thinkSb.toString() }
@@ -2404,10 +3179,11 @@ fun AiPane(
                             System.currentTimeMillis() - activity.thinkingStartedAt
                     }
                 }
-                val reply: AiReply = try {
+                suspend fun attempt(usedSettings: AiSettings): AiReply {
+                    return try {
                     withContext(Dispatchers.IO) {
                         AiClient.chatStream(
-                            settings, system = system, user = userContent, call = call,
+                            usedSettings, system = system, user = userContent, call = call,
                             onConnected = { activity.stage = 2 },
                             onFirstToken = {
                                 answerStarted = true
@@ -2455,8 +3231,35 @@ fun AiPane(
                     // is merged below without duplicating it.
                     pushThinkingUi()
                     withContext(Dispatchers.IO) {
-                        AiClient.chat(settings, system = system, user = userContent, call = call)
+                        AiClient.chat(usedSettings, system = system, user = userContent, call = call)
                     }
+                    }
+                }
+                val reply: AiReply = try {
+                    attempt(settings)
+                } catch (e: Exception) {
+                    val fallback = settings.fallbackModel.trim()
+                    if (call.cancelled || e is CancellationException ||
+                        fallback.isEmpty() || fallback == settings.model.trim()
+                    ) {
+                        throw e
+                    }
+                    // Primary model failed: retry once with the fallback
+                    // model on the same provider/key.
+                    modelFallbackUsed = true
+                    activity.fallbackNote =
+                        "Model \"${settings.model}\" failed " +
+                            "(${e.message ?: e.javaClass.simpleName}). " +
+                            "Retrying with fallback model \"$fallback\"."
+                    activity.stage = 2
+                    synchronized(sb) { sb.setLength(0) }
+                    synchronized(thinkSb) { thinkSb.setLength(0) }
+                    activity.streamText = ""
+                    activity.thinkingText = ""
+                    activity.thinkingChars = 0
+                    activity.receivedChars = 0
+                    answerStarted = false
+                    attempt(settings.copy(model = fallback))
                 }
                 if (call.cancelled) throw CancellationException()
                 // Merge reasoning: streamed thinking wins; append fallback
@@ -2487,7 +3290,9 @@ fun AiPane(
                 }
                 activity.summary = "Done in ${formatElapsed(activity.elapsedMs)}" +
                     " • ${formatCount(reply.text.length)} chars" +
-                    if (usedFallback) " • non-streaming" else " • streamed live"
+                    (if (usedFallback) " • non-streaming" else " • streamed live") +
+                    if (modelFallbackUsed)
+                        " • fallback model ${settings.fallbackModel.trim()}" else ""
                 chat.add(ChatMsg(
                     "assistant", reply.text,
                     reasoning = synchronized(thinkSb) { thinkSb.toString() },
@@ -2583,6 +3388,20 @@ fun AiPane(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            QuickAction(Icons.Filled.Add, "New chat", !busy) { newChatSession() }
+            QuickAction(Icons.Filled.History, "History", !busy) {
+                sessions = ChatStore.loadSessions(context)
+                showHistory = true
+            }
+            QuickAction(Icons.Filled.Share, "Export chat", chat.isNotEmpty() && !busy) {
+                shareText(context, "Aprax Code chat",
+                    ChatStore.exportMarkdown(chat.toList()))
+            }
+            QuickAction(Icons.Filled.Download, "Import chat", !busy) {
+                importChatLauncher.launch(
+                    arrayOf("text/plain", "text/markdown", "application/json", "*/*")
+                )
+            }
             QuickAction(Icons.Filled.Lightbulb, "Explain code", tab != null && !busy) {
                 send("Explain this code simply, step by step.")
             }
@@ -2701,10 +3520,10 @@ fun AiPane(
                                     val end = sel.end.coerceIn(start, t.length)
                                     val newText = t.substring(0, start) + code +
                                         t.substring(end)
-                                    tab.value = TextFieldValue(
-                                        newText,
-                                        selection = androidx.compose.ui.text.TextRange(
-                                            start + code.length
+                                    tab.edit(
+                                        TextFieldValue(
+                                            newText,
+                                            selection = TextRange(start + code.length)
                                         )
                                     )
                                     snack("Inserted into ${tab.name} (unsaved)")
@@ -2786,6 +3605,25 @@ fun AiPane(
         }
     }
 
+    if (showHistory) {
+        ChatHistoryDialog(
+            sessions = sessions,
+            onLoad = { session ->
+                ChatStore.archive(context, chat.toList())
+                chat.clear()
+                chat.addAll(session.messages)
+                sessions = ChatStore.loadSessions(context)
+                activity.visible = false
+                snack("Loaded \"${session.title}\"")
+            },
+            onDelete = { session ->
+                sessions = sessions.filter { it.id != session.id }
+                ChatStore.saveSessions(context, sessions)
+            },
+            onDismiss = { showHistory = false }
+        )
+    }
+
     applyConfirm?.let { code ->
         AlertDialog(
             onDismissRequest = { applyConfirm = null },
@@ -2797,7 +3635,7 @@ fun AiPane(
             confirmButton = {
                 TextButton(onClick = {
                     if (tab != null) {
-                        tab.value = TextFieldValue(code)
+                        tab.edit(TextFieldValue(code))
                         snack("Applied to ${tab.name} — review, then Save")
                     }
                     applyConfirm = null
@@ -2815,12 +3653,16 @@ fun SettingsPane(
     settings: AiSettings, onSaved: (AiSettings) -> Unit,
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
+    editorSettings: EditorSettings = EditorSettings(),
+    onEditorSettingsChange: (EditorSettings) -> Unit = {},
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
     val scope = rememberAppScope()
     var baseUrl by remember(settings) { mutableStateOf(settings.baseUrl) }
     var apiKey by remember(settings) { mutableStateOf(settings.apiKey) }
     var model by remember(settings) { mutableStateOf(settings.model) }
+    var fallbackModel by remember(settings) { mutableStateOf(settings.fallbackModel) }
+    var pickTarget by remember { mutableStateOf("model") }
     var temperature by remember(settings) { mutableStateOf(settings.temperature) }
     var showKey by remember { mutableStateOf(false) }
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -2828,7 +3670,10 @@ fun SettingsPane(
     var status by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
 
-    fun current() = AiSettings(baseUrl.trim(), apiKey.trim(), model.trim(), temperature)
+    fun current() = AiSettings(
+        baseUrl.trim(), apiKey.trim(), model.trim(), temperature,
+        fallbackModel = fallbackModel.trim()
+    )
 
     fun fetchModels(testOnly: Boolean) {
         if (working) return
@@ -3137,6 +3982,113 @@ fun SettingsPane(
             }
         }
 
+        // Editor card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface1),
+            shape = RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Code, contentDescription = null,
+                        tint = Teal, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Text("Editor", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                Column {
+                    Text(
+                        "Font size: ${editorSettings.fontSizeSp.toInt()} sp",
+                        fontSize = 14.sp
+                    )
+                    Slider(
+                        value = editorSettings.fontSizeSp,
+                        onValueChange = {
+                            onEditorSettingsChange(
+                                editorSettings.copy(fontSizeSp = it)
+                            )
+                        },
+                        valueRange = 11f..20f, steps = 8
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("11 sp", fontSize = 11.sp, color = Muted)
+                        Text("20 sp", fontSize = 11.sp, color = Muted)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Word wrap", fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Wrap long lines instead of scrolling sideways",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    Switch(
+                        checked = editorSettings.wordWrap,
+                        onCheckedChange = {
+                            onEditorSettingsChange(
+                                editorSettings.copy(wordWrap = it)
+                            )
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Teal,
+                            uncheckedThumbColor = Muted,
+                            uncheckedTrackColor = Surface2
+                        )
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Line numbers", fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Show the number gutter in the editor",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    Switch(
+                        checked = editorSettings.showLineNumbers,
+                        onCheckedChange = {
+                            onEditorSettingsChange(
+                                editorSettings.copy(showLineNumbers = it)
+                            )
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Teal,
+                            uncheckedThumbColor = Muted,
+                            uncheckedTrackColor = Surface2
+                        )
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Autosave", fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Save the open file after about 2 seconds " +
+                            "without edits",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    Switch(
+                        checked = editorSettings.autosave,
+                        onCheckedChange = {
+                            onEditorSettingsChange(
+                                editorSettings.copy(autosave = it)
+                            )
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Teal,
+                            uncheckedThumbColor = Muted,
+                            uncheckedTrackColor = Surface2
+                        )
+                    )
+                }
+            }
+        }
+
         // Provider card
         Card(
             colors = CardDefaults.cardColors(containerColor = Surface1),
@@ -3153,6 +4105,39 @@ fun SettingsPane(
                         tint = Sky, modifier = Modifier.size(19.dp))
                     Spacer(Modifier.width(9.dp))
                     Text("Connection", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+                Text("Provider presets", fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold, color = Muted)
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProviderPresets.forEach { preset ->
+                        val selected = baseUrl.trim() == preset.baseUrl
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(50))
+                                .background(
+                                    if (selected) Teal.copy(alpha = 0.18f)
+                                    else Surface2
+                                )
+                                .border(1.dp,
+                                    if (selected) Teal else CardBorder,
+                                    RoundedCornerShape(50))
+                                .clickable {
+                                    baseUrl = preset.baseUrl
+                                    status = "${preset.name}: ${preset.note}. " +
+                                        "Add your own API key and model, " +
+                                        "then tap Fetch models."
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text(preset.name, fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.Bold
+                                else FontWeight.Normal,
+                                color = if (selected) Teal else TextMain)
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = baseUrl, onValueChange = { baseUrl = it },
@@ -3224,8 +4209,29 @@ fun SettingsPane(
                     }
                 }
                 if (models.isNotEmpty()) {
-                    TextButton(onClick = { showModels = true }) {
+                    TextButton(onClick = {
+                        pickTarget = "model"; showModels = true
+                    }) {
                         Text("Pick from ${models.size} fetched model(s)")
+                    }
+                }
+                OutlinedTextField(
+                    value = fallbackModel,
+                    onValueChange = { fallbackModel = it },
+                    label = { Text("Fallback model (optional)") },
+                    placeholder = { Text("e.g. a smaller / cheaper model") },
+                    supportingText = {
+                        Text("If the main model request fails, Aprax retries " +
+                            "once with this model on the same provider and key.")
+                    },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+                if (models.isNotEmpty()) {
+                    TextButton(onClick = {
+                        pickTarget = "fallback"; showModels = true
+                    }) {
+                        Text("Pick fallback from fetched model(s)")
                     }
                 }
                 Column {
@@ -3304,18 +4310,29 @@ fun SettingsPane(
     if (showModels) {
         AlertDialog(
             onDismissRequest = { showModels = false },
-            title = { Text("Choose a model") },
+            title = {
+                Text(
+                    if (pickTarget == "fallback") "Choose a fallback model"
+                    else "Choose a model"
+                )
+            },
             text = {
                 LazyColumn(modifier = Modifier.fillMaxWidth().height(380.dp)) {
                     items(models) { m ->
                         Row(
                             modifier = Modifier.fillMaxWidth()
-                                .clickable { model = m; showModels = false }
+                                .clickable {
+                                    if (pickTarget == "fallback") fallbackModel = m
+                                    else model = m
+                                    showModels = false
+                                }
                                 .padding(vertical = 10.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(m, modifier = Modifier.weight(1f), fontSize = 14.sp)
-                            if (m == model) Icon(Icons.Filled.Check, null, tint = Teal)
+                            if (m == if (pickTarget == "fallback") fallbackModel
+                                else model
+                            ) Icon(Icons.Filled.Check, null, tint = Teal)
                         }
                         HorizontalDivider(color = Surface2)
                     }

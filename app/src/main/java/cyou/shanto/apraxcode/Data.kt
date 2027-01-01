@@ -26,7 +26,8 @@ data class DocNode(
     val name: String,
     val mimeType: String,
     val size: Long,
-    val uri: Uri
+    val uri: Uri,
+    val lastModified: Long = 0L
 ) {
     val isDirectory: Boolean get() = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
     val extension: String get() = name.substringAfterLast('.', "").lowercase()
@@ -55,7 +56,8 @@ object SafRepo {
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
         )
         val out = mutableListOf<DocNode>()
         resolver.query(childrenUri, cols, null, null, null)?.use { c ->
@@ -64,7 +66,10 @@ object SafRepo {
                 val name = c.getString(1) ?: "(unnamed)"
                 val mime = c.getString(2) ?: "application/octet-stream"
                 val size = if (c.isNull(3)) -1L else c.getLong(3)
-                out += DocNode(id, name, mime, size, documentUri(treeUri, id))
+                val modified = try {
+                    if (c.isNull(4)) 0L else c.getLong(4)
+                } catch (e: Exception) { 0L }
+                out += DocNode(id, name, mime, size, documentUri(treeUri, id), modified)
             }
         }
         return out.sortedWith(
@@ -209,7 +214,25 @@ data class AiSettings(
     val baseUrl: String = "https://api.openai.com/v1",
     val apiKey: String = "",
     val model: String = "",
-    val temperature: Float = 0.7f
+    val temperature: Float = 0.7f,
+    /** Optional second model (same provider/key) retried once when the
+     *  primary model request fails. Empty = disabled. */
+    val fallbackModel: String = ""
+)
+
+/** Persisted editor preferences (Settings > Editor). */
+data class EditorSettings(
+    val fontSizeSp: Float = 14f,
+    val wordWrap: Boolean = false,
+    val showLineNumbers: Boolean = true,
+    val autosave: Boolean = false
+)
+
+/** Persisted file-list sorting. mode: name | size | date | type. */
+data class FileSort(
+    val mode: String = "name",
+    val ascending: Boolean = true,
+    val foldersFirst: Boolean = true
 )
 
 /**
@@ -228,7 +251,8 @@ class SettingsStore(context: Context) {
         baseUrl = prefs.getString("base_url", "https://api.openai.com/v1") ?: "",
         apiKey = decrypt(prefs.getString("api_key_enc", "") ?: ""),
         model = prefs.getString("model", "") ?: "",
-        temperature = prefs.getFloat("temperature", 0.7f)
+        temperature = prefs.getFloat("temperature", 0.7f),
+        fallbackModel = prefs.getString("fallback_model", "") ?: ""
     )
 
     fun loadAppearance(): AppearanceSettings = AppearanceSettings(
@@ -254,6 +278,37 @@ class SettingsStore(context: Context) {
             .putString("api_key_enc", encrypt(s.apiKey))
             .putString("model", s.model.trim())
             .putFloat("temperature", s.temperature)
+            .putString("fallback_model", s.fallbackModel.trim())
+            .apply()
+    }
+
+    fun loadEditorSettings(): EditorSettings = EditorSettings(
+        fontSizeSp = prefs.getFloat("editor_font_size", 14f).coerceIn(11f, 20f),
+        wordWrap = prefs.getBoolean("editor_word_wrap", false),
+        showLineNumbers = prefs.getBoolean("editor_line_numbers", true),
+        autosave = prefs.getBoolean("editor_autosave", false)
+    )
+
+    fun saveEditorSettings(e: EditorSettings) {
+        prefs.edit()
+            .putFloat("editor_font_size", e.fontSizeSp.coerceIn(11f, 20f))
+            .putBoolean("editor_word_wrap", e.wordWrap)
+            .putBoolean("editor_line_numbers", e.showLineNumbers)
+            .putBoolean("editor_autosave", e.autosave)
+            .apply()
+    }
+
+    fun loadFileSort(): FileSort = FileSort(
+        mode = prefs.getString("file_sort_mode", "name") ?: "name",
+        ascending = prefs.getBoolean("file_sort_ascending", true),
+        foldersFirst = prefs.getBoolean("file_sort_folders_first", true)
+    )
+
+    fun saveFileSort(sort: FileSort) {
+        prefs.edit()
+            .putString("file_sort_mode", sort.mode)
+            .putBoolean("file_sort_ascending", sort.ascending)
+            .putBoolean("file_sort_folders_first", sort.foldersFirst)
             .apply()
     }
 
@@ -723,3 +778,457 @@ fun extractCodeBlock(markdown: String): String? {
     val regex = Regex("```[A-Za-z0-9_+-]*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
     return regex.find(markdown)?.groupValues?.get(1)?.trimEnd('\n')
 }
+
+// ------------------------------------------------------- Sorting / search
+
+/** Sorts one folder listing. Folders stay first unless turned off. */
+fun sortEntries(entries: List<DocNode>, sort: FileSort): List<DocNode> {
+    val byMode: Comparator<DocNode> = when (sort.mode) {
+        "size" -> compareBy<DocNode> { if (it.isDirectory) -1L else it.size }
+            .thenBy { it.name.lowercase() }
+        "date" -> compareBy<DocNode> { it.lastModified }
+            .thenBy { it.name.lowercase() }
+        "type" -> compareBy<DocNode> { it.extension }
+            .thenBy { it.name.lowercase() }
+        else -> compareBy<DocNode> { it.name.lowercase() }
+    }
+    val directed = if (sort.ascending) byMode else byMode.reversed()
+    return if (sort.foldersFirst) {
+        entries.sortedWith(
+            compareByDescending<DocNode> { it.isDirectory }.then(directed)
+        )
+    } else {
+        entries.sortedWith(directed)
+    }
+}
+
+data class SearchHit(val node: DocNode, val path: String, val snippet: String)
+
+/**
+ * Recursive search under [rootDocId]. Bounded so a huge tree cannot hang
+ * the phone: at most 2000 files visited, depth 12, content search only in
+ * files up to 512 KB that do not look binary. [isCancelled] is polled so
+ * the UI can stop the walk. Name matches always count; content matches
+ * (when enabled) carry a short snippet around the first hit.
+ */
+fun searchInFolder(
+    resolver: ContentResolver, treeUri: Uri, rootDocId: String,
+    query: String, searchContent: Boolean,
+    isCancelled: () -> Boolean = { false }
+): List<SearchHit> {
+    val needle = query.trim().lowercase()
+    if (needle.isEmpty()) return emptyList()
+    val hits = mutableListOf<SearchHit>()
+    var visitedFiles = 0
+    // Stack of (documentId, relative path, depth).
+    val stack = ArrayDeque<Triple<String, String, Int>>()
+    stack.addLast(Triple(rootDocId, "", 0))
+    while (stack.isNotEmpty()) {
+        if (isCancelled() || visitedFiles >= 2000 || hits.size >= 500) break
+        val (docId, path, depth) = stack.removeLast()
+        val children = try {
+            SafRepo.listChildren(resolver, treeUri, docId)
+        } catch (e: Exception) {
+            continue
+        }
+        for (child in children) {
+            if (isCancelled() || visitedFiles >= 2000 || hits.size >= 500) break
+            val childPath = if (path.isEmpty()) child.name else "$path/${child.name}"
+            if (child.isDirectory) {
+                if (child.name.lowercase().contains(needle)) {
+                    hits += SearchHit(child, childPath, "Folder")
+                }
+                if (depth < 12) stack.addLast(Triple(child.documentId, childPath, depth + 1))
+                continue
+            }
+            visitedFiles++
+            val nameHit = child.name.lowercase().contains(needle)
+            var snippet = ""
+            if (searchContent && child.size in 0..(512L * 1024L) &&
+                (child.extension in CODE_EXTENSIONS ||
+                    child.mimeType.startsWith("text/") ||
+                    child.extension in setOf("log", "csv", "env", "gitignore"))
+            ) {
+                try {
+                    val bytes = resolver.openInputStream(child.uri)?.use { it.readBytes() }
+                    if (bytes != null && bytes.none { b -> b == 0.toByte() }) {
+                        val text = String(bytes, Charsets.UTF_8)
+                        val idx = text.lowercase().indexOf(needle)
+                        if (idx >= 0) {
+                            val from = maxOf(0, idx - 40)
+                            val to = minOf(text.length, idx + needle.length + 60)
+                            snippet = text.substring(from, to)
+                                .replace('\n', ' ').trim()
+                        }
+                    }
+                } catch (e: Exception) {
+                    // Unreadable file: name match (if any) still counts.
+                }
+            }
+            if (nameHit || snippet.isNotEmpty()) {
+                hits += SearchHit(child, childPath, snippet)
+            }
+        }
+    }
+    return hits
+}
+
+// ---------------------------------------------------------------- ZIP I/O
+
+data class ZipResult(val files: Int, val skipped: Int, val bytes: Long)
+
+/**
+ * Writes [rootDocId] (a folder) recursively into a ZIP at [outUri].
+ * Bounded: 5000 files / 200 MB total. Entry names are relative paths.
+ */
+fun exportFolderZip(
+    resolver: ContentResolver, treeUri: Uri, rootDocId: String, outUri: Uri,
+    isCancelled: () -> Boolean = { false }
+): ZipResult {
+    val out = resolver.openOutputStream(outUri, "wt")
+        ?: throw IllegalStateException("Could not open the ZIP file for writing.")
+    var files = 0
+    var total = 0L
+    java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(out)).use { zip ->
+        val stack = ArrayDeque<Pair<String, String>>() // docId to relative path
+        stack.addLast(rootDocId to "")
+        val buffer = ByteArray(64 * 1024)
+        while (stack.isNotEmpty()) {
+            if (isCancelled()) throw InterruptedException("Cancelled")
+            val (docId, path) = stack.removeLast()
+            val children = SafRepo.listChildren(resolver, treeUri, docId)
+            for (child in children) {
+                val childPath = if (path.isEmpty()) child.name else "$path/${child.name}"
+                if (child.isDirectory) {
+                    stack.addLast(child.documentId to childPath)
+                    continue
+                }
+                if (files >= 5000) throw IllegalStateException(
+                    "This folder has more than 5,000 files, so the ZIP export was stopped."
+                )
+                val input = resolver.openInputStream(child.uri) ?: continue
+                zip.putNextEntry(java.util.zip.ZipEntry(childPath))
+                input.use { stream ->
+                    while (true) {
+                        val n = stream.read(buffer)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 200L * 1024L * 1024L) throw IllegalStateException(
+                            "This folder is larger than 200 MB, so the ZIP export was stopped."
+                        )
+                        zip.write(buffer, 0, n)
+                    }
+                }
+                zip.closeEntry()
+                files++
+            }
+        }
+    }
+    return ZipResult(files, 0, total)
+}
+
+/**
+ * Extracts a ZIP into [parentDocId]. Zip-slip safe: absolute paths and
+ * ".." segments are rejected, entry count/size are bounded, and files
+ * that already exist are skipped (never silently overwritten).
+ */
+fun importZip(
+    resolver: ContentResolver, treeUri: Uri, parentDocId: String, zipUri: Uri,
+    isCancelled: () -> Boolean = { false }
+): ZipResult {
+    val input = resolver.openInputStream(zipUri)
+        ?: throw IllegalStateException("Could not open the ZIP file.")
+    var files = 0
+    var skipped = 0
+    var total = 0L
+    val buffer = ByteArray(64 * 1024)
+    // Cache of folder path -> documentId so nested entries reuse folders.
+    val folderIds = mutableMapOf("" to parentDocId)
+    // Cache of folder documentId -> existing child names (avoids listing
+    // the same folder once per ZIP entry).
+    val existingNames = mutableMapOf<String, MutableSet<String>>()
+    fun namesIn(folderId: String): MutableSet<String> =
+        existingNames.getOrPut(folderId) {
+            SafRepo.listChildren(resolver, treeUri, folderId)
+                .map { it.name }.toMutableSet()
+        }
+
+    fun ensureFolder(path: String): String? {
+        folderIds[path]?.let { return it }
+        val parentPath = path.substringBeforeLast('/', "")
+        val name = path.substringAfterLast('/')
+        val parentId = ensureFolder(parentPath) ?: return null
+        val existing = SafRepo.listChildren(resolver, treeUri, parentId)
+            .firstOrNull { it.name == name }
+        val id = if (existing != null && existing.isDirectory) {
+            existing.documentId
+        } else if (existing != null) {
+            return null // a file blocks this folder path
+        } else {
+            val uri = SafRepo.create(resolver, treeUri, parentId, name, true)
+                ?: return null
+            DocumentsContract.getDocumentId(uri)
+        }
+        folderIds[path] = id
+        return id
+    }
+
+    java.util.zip.ZipInputStream(java.io.BufferedInputStream(input)).use { zip ->
+        var entries = 0
+        while (true) {
+            if (isCancelled()) throw InterruptedException("Cancelled")
+            val entry = zip.nextEntry ?: break
+            entries++
+            if (entries > 5000) throw IllegalStateException(
+                "This ZIP has more than 5,000 entries, so the import was stopped."
+            )
+            val rawName = entry.name.replace('\\', '/')
+            val parts = rawName.split('/').filter { it.isNotEmpty() && it != "." }
+            if (rawName.startsWith("/") || parts.any { it == ".." } || parts.isEmpty()) {
+                skipped++
+                zip.closeEntry()
+                continue
+            }
+            if (entry.isDirectory) {
+                ensureFolder(parts.joinToString("/"))
+                zip.closeEntry()
+                continue
+            }
+            val folderPath = parts.dropLast(1).joinToString("/")
+            val fileName = parts.last()
+            val folderId = ensureFolder(folderPath)
+            if (folderId == null) {
+                skipped++
+                zip.closeEntry()
+                continue
+            }
+            val exists = fileName in namesIn(folderId)
+            if (exists) {
+                skipped++
+                zip.closeEntry()
+                continue
+            }
+            val created = SafRepo.create(resolver, treeUri, folderId, fileName, false)
+            if (created == null) {
+                skipped++
+                zip.closeEntry()
+                continue
+            }
+            var entryBytes = 0L
+            val out = resolver.openOutputStream(created, "wt")
+            if (out == null) {
+                skipped++
+                zip.closeEntry()
+                continue
+            }
+            out.use { stream ->
+                while (true) {
+                    val n = zip.read(buffer)
+                    if (n <= 0) break
+                    entryBytes += n
+                    total += n
+                    if (entryBytes > 50L * 1024L * 1024L ||
+                        total > 200L * 1024L * 1024L
+                    ) throw IllegalStateException(
+                        "This ZIP is too large to import safely (50 MB per file, 200 MB total)."
+                    )
+                    stream.write(buffer, 0, n)
+                }
+            }
+            zip.closeEntry()
+            namesIn(folderId) += fileName
+            files++
+        }
+    }
+    return ZipResult(files, skipped, total)
+}
+
+// --------------------------------------------------------- Project templates
+
+data class ProjectTemplate(
+    val id: String, val name: String, val description: String,
+    val files: List<Pair<String, String>>, val mainFile: String
+)
+
+/** Original minimal starter projects, written for Aprax Code. */
+val ProjectTemplates = listOf(
+    ProjectTemplate(
+        "html", "HTML Website", "index.html + style.css + script.js",
+        listOf(
+            "index.html" to """
+                <!DOCTYPE html>
+                <html lang="en">
+                <head>
+                  <meta charset="UTF-8">
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                  <title>My Website</title>
+                  <link rel="stylesheet" href="style.css">
+                </head>
+                <body>
+                  <main>
+                    <h1>Hello from my website</h1>
+                    <p>Edit index.html, style.css and script.js to make it yours.</p>
+                    <button id="helloBtn">Tap me</button>
+                    <p id="message"></p>
+                  </main>
+                  <script src="script.js"></script>
+                </body>
+                </html>
+            """.trimIndent() + "\n",
+            "style.css" to """
+                body {
+                  font-family: system-ui, sans-serif;
+                  margin: 0;
+                  padding: 24px;
+                  background: #0f172a;
+                  color: #e2e8f0;
+                }
+
+                main {
+                  max-width: 640px;
+                  margin: 40px auto;
+                  text-align: center;
+                }
+
+                button {
+                  background: #2dd4bf;
+                  color: #04241f;
+                  border: 0;
+                  border-radius: 999px;
+                  padding: 12px 24px;
+                  font-size: 16px;
+                  font-weight: 700;
+                }
+            """.trimIndent() + "\n",
+            "script.js" to """
+                const button = document.getElementById('helloBtn');
+                const message = document.getElementById('message');
+                let taps = 0;
+
+                button.addEventListener('click', () => {
+                  taps += 1;
+                  message.textContent = 'Button tapped ' + taps + ' time(s).';
+                });
+            """.trimIndent() + "\n"
+        ),
+        mainFile = "index.html"
+    ),
+    ProjectTemplate(
+        "python", "Python Script", "main.py + README.md",
+        listOf(
+            "main.py" to """
+                def main() -> None:
+                    name = input("What is your name? ").strip() or "world"
+                    print(f"Hello, {name}!")
+
+
+                if __name__ == "__main__":
+                    main()
+            """.trimIndent() + "\n",
+            "README.md" to """
+                # Python project
+
+                Run it with:
+
+                ```bash
+                python main.py
+                ```
+            """.trimIndent() + "\n"
+        ),
+        mainFile = "main.py"
+    ),
+    ProjectTemplate(
+        "node", "Node.js App", "package.json + index.js",
+        listOf(
+            "package.json" to """
+                {
+                  "name": "my-node-app",
+                  "version": "1.0.0",
+                  "private": true,
+                  "main": "index.js",
+                  "scripts": {
+                    "start": "node index.js"
+                  }
+                }
+            """.trimIndent() + "\n",
+            "index.js" to """
+                function main() {
+                  console.log('Hello from Node.js');
+                }
+
+                main();
+            """.trimIndent() + "\n"
+        ),
+        mainFile = "index.js"
+    ),
+    ProjectTemplate(
+        "notes", "Markdown Notes", "README.md + notes.md",
+        listOf(
+            "README.md" to """
+                # My notes
+
+                A small notebook in Markdown. Start in notes.md.
+            """.trimIndent() + "\n",
+            "notes.md" to """
+                # Notes
+
+                - First idea
+                - Second idea
+
+                ## To do
+
+                - [ ] Write something worth keeping
+            """.trimIndent() + "\n"
+        ),
+        mainFile = "notes.md"
+    )
+)
+
+/**
+ * Creates [projectName] under [parentDocId] filled with [template] files.
+ * Returns a node for the template's main file so the UI can open it.
+ */
+fun createProjectTemplate(
+    resolver: ContentResolver, treeUri: Uri, parentDocId: String,
+    projectName: String, template: ProjectTemplate
+): DocNode? {
+    val folderUri = SafRepo.create(resolver, treeUri, parentDocId, projectName, true)
+        ?: throw IllegalStateException("The provider refused to create \"$projectName\".")
+    val folderId = DocumentsContract.getDocumentId(folderUri)
+    var mainNode: DocNode? = null
+    for ((fileName, content) in template.files) {
+        val fileUri = SafRepo.create(resolver, treeUri, folderId, fileName, false)
+            ?: throw IllegalStateException("Could not create $fileName.")
+        SafRepo.writeText(resolver, fileUri, content)
+        if (fileName == template.mainFile) {
+            mainNode = DocNode(
+                DocumentsContract.getDocumentId(fileUri), fileName,
+                SafRepo.mimeForName(fileName),
+                content.toByteArray(Charsets.UTF_8).size.toLong(), fileUri
+            )
+        }
+    }
+    return mainNode
+}
+
+// ---------------------------------------------------------- Provider presets
+
+data class ProviderPreset(val name: String, val baseUrl: String, val note: String)
+
+/** Well-known OpenAI-compatible endpoints. Picking one only fills the
+ *  base URL; the user still supplies their own key and model. */
+val ProviderPresets = listOf(
+    ProviderPreset("OpenAI", "https://api.openai.com/v1", "Your OpenAI API key"),
+    ProviderPreset("OpenRouter", "https://openrouter.ai/api/v1", "Many models, one key"),
+    ProviderPreset("Groq", "https://api.groq.com/openai/v1", "Fast open models"),
+    ProviderPreset("DeepSeek", "https://api.deepseek.com/v1", "DeepSeek chat / reasoner"),
+    ProviderPreset("Together AI", "https://api.together.xyz/v1", "Open-weight models"),
+    ProviderPreset("Mistral", "https://api.mistral.ai/v1", "Mistral models"),
+    ProviderPreset("xAI", "https://api.x.ai/v1", "Grok models"),
+    ProviderPreset("Cerebras", "https://api.cerebras.ai/v1", "Very fast inference"),
+    ProviderPreset("Fireworks", "https://api.fireworks.ai/inference/v1", "Open models"),
+    ProviderPreset("Ollama (local)", "http://127.0.0.1:11434/v1",
+        "On this device / LAN; usually no key"),
+    ProviderPreset("LM Studio (local)", "http://127.0.0.1:1234/v1",
+        "On this device / LAN; usually no key")
+)
