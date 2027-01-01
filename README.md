@@ -57,9 +57,21 @@ same APK installs on 32-bit and 64-bit ARM phones and on x86 devices.
   when the main model fails, chat sessions with history, and chat
   export/import (Markdown/JSON/text). The current chat is kept across
   restarts.
+- **Multi API key pool**: add several keys for one provider; when a key
+  hits its rate limit/quota (HTTP 429/402/401/403) Aprax automatically
+  switches to the next key mid-request and keeps working. Keys are shown
+  masked, stored encrypted, with per-key cooldown/status and reset.
+- **MCP servers**: connect remote MCP (Model Context Protocol) servers
+  over Streamable HTTP; their tools are offered to your model during
+  chat, executed in an agent loop (max 8 rounds), and each tool call is
+  shown live in the AI activity timeline. (stdio/local MCP servers are
+  not supported on Android.)
 - **In-app browser** tab for docs while you code: address/search bar,
   back/forward/reload/stop, loading progress, desktop-mode toggle.
-- **Dark developer UI**, vector icons only, lightweight animations that
+- **Warm cream/rust UI** (Clozed-style Chats home with searchable session
+  cards, serif headings, floating New session pill), matching warm dark
+  variant, 8 more developer theme presets + custom accent, dark/light/
+  system modes, vector icons only, lightweight animations that
   respect the system "remove animations" setting, and a responsive layout:
   bottom navigation on phones, side-by-side files + editor on tablets,
   foldables and landscape.

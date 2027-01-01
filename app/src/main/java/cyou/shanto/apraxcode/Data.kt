@@ -191,8 +191,8 @@ fun languageOf(name: String): String = when (name.substringAfterLast('.', "").lo
 /** Appearance: mode = "system" | "dark" | "light"; preset id; customColor
  *  is an ARGB value, 0 = use the preset accent. */
 data class AppearanceSettings(
-    val mode: String = "dark",
-    val preset: String = "tokyo-night",
+    val mode: String = "light",
+    val preset: String = "clozed-cream",
     val customColor: Long = 0L,
     val showThinking: Boolean = true
 )
@@ -205,9 +205,9 @@ fun migratePresetId(id: String): String = when (id) {
     "forest" -> "gruvbox"
     "sunset" -> "gruvbox"
     "rose" -> "catppuccin"
-    "tokyo-night", "dracula", "nord", "catppuccin",
+    "clozed-cream", "tokyo-night", "dracula", "nord", "catppuccin",
     "one-dark", "gruvbox", "solarized", "github" -> id
-    else -> "tokyo-night"
+    else -> "clozed-cream"
 }
 
 data class AiSettings(
@@ -217,8 +217,19 @@ data class AiSettings(
     val temperature: Float = 0.7f,
     /** Optional second model (same provider/key) retried once when the
      *  primary model request fails. Empty = disabled. */
-    val fallbackModel: String = ""
-)
+    val fallbackModel: String = "",
+    /** Pool of API keys for this provider, rotated automatically when a
+     *  key hits its rate limit / quota. [apiKey] mirrors the first entry
+     *  for compatibility with older saved settings. */
+    val apiKeys: List<ApiKeyEntry> = emptyList()
+) {
+    /** Keys to try, in order. Falls back to the legacy single key. */
+    fun effectiveKeys(): List<ApiKeyEntry> =
+        if (apiKeys.isNotEmpty()) apiKeys
+        else if (apiKey.isNotBlank())
+            listOf(ApiKeyEntry(id = "legacy", label = "Key 1", key = apiKey))
+        else emptyList()
+}
 
 /** Persisted editor preferences (Settings > Editor). */
 data class EditorSettings(
@@ -247,18 +258,99 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("root_tree_uri", null)
         set(v) = prefs.edit().putString("root_tree_uri", v).apply()
 
-    fun load(): AiSettings = AiSettings(
-        baseUrl = prefs.getString("base_url", "https://api.openai.com/v1") ?: "",
-        apiKey = decrypt(prefs.getString("api_key_enc", "") ?: ""),
-        model = prefs.getString("model", "") ?: "",
-        temperature = prefs.getFloat("temperature", 0.7f),
-        fallbackModel = prefs.getString("fallback_model", "") ?: ""
-    )
+    fun load(): AiSettings {
+        val legacyKey = decrypt(prefs.getString("api_key_enc", "") ?: "")
+        val pool = loadKeyPool().ifEmpty {
+            // Migration: a previously saved single key becomes Key 1.
+            if (legacyKey.isNotBlank())
+                listOf(ApiKeyEntry(id = "legacy", label = "Key 1", key = legacyKey))
+            else emptyList()
+        }
+        return AiSettings(
+            baseUrl = prefs.getString("base_url", "https://api.openai.com/v1") ?: "",
+            apiKey = pool.firstOrNull()?.key ?: legacyKey,
+            model = prefs.getString("model", "") ?: "",
+            temperature = prefs.getFloat("temperature", 0.7f),
+            fallbackModel = prefs.getString("fallback_model", "") ?: "",
+            apiKeys = pool
+        )
+    }
+
+    /** Whole pool JSON is Keystore-encrypted, like the single key was. */
+    private fun loadKeyPool(): List<ApiKeyEntry> {
+        val raw = decrypt(prefs.getString("api_keys_enc", "") ?: "")
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<ApiKeyEntry>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val key = o.optString("key")
+                if (key.isBlank()) continue
+                out += ApiKeyEntry(
+                    id = o.optString("id").ifBlank { "key-$i" },
+                    label = o.optString("label"),
+                    key = key,
+                    enabled = o.optBoolean("enabled", true),
+                    cooldownUntil = o.optLong("cooldownUntil", 0L),
+                    flagged = o.optBoolean("flagged", false),
+                    lastError = o.optString("lastError"),
+                    lastUsedAt = o.optLong("lastUsedAt", 0L)
+                )
+            }
+            out
+        } catch (e: Exception) { emptyList() }
+    }
+
+    private fun keyPoolJson(pool: List<ApiKeyEntry>): String {
+        val arr = JSONArray()
+        for (e in pool) {
+            arr.put(JSONObject().apply {
+                put("id", e.id); put("label", e.label); put("key", e.key)
+                put("enabled", e.enabled); put("cooldownUntil", e.cooldownUntil)
+                put("flagged", e.flagged); put("lastError", e.lastError)
+                put("lastUsedAt", e.lastUsedAt)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun loadMcpServers(): List<McpServer> {
+        val raw = decrypt(prefs.getString("mcp_servers_enc", "") ?: "")
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = mutableListOf<McpServer>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out += McpServer(
+                    id = o.optString("id").ifBlank { "mcp-$i" },
+                    name = o.optString("name"),
+                    url = o.optString("url"),
+                    authToken = o.optString("authToken"),
+                    enabled = o.optBoolean("enabled", true)
+                )
+            }
+            out
+        } catch (e: Exception) { emptyList() }
+    }
+
+    /** Server list (incl. auth tokens) stored Keystore-encrypted. */
+    fun saveMcpServers(servers: List<McpServer>) {
+        val arr = JSONArray()
+        for (srv in servers) {
+            arr.put(JSONObject().apply {
+                put("id", srv.id); put("name", srv.name); put("url", srv.url)
+                put("authToken", srv.authToken); put("enabled", srv.enabled)
+            })
+        }
+        prefs.edit().putString("mcp_servers_enc", encrypt(arr.toString())).apply()
+    }
 
     fun loadAppearance(): AppearanceSettings = AppearanceSettings(
-        mode = prefs.getString("theme_mode", "dark") ?: "dark",
+        mode = prefs.getString("theme_mode", "light") ?: "light",
         preset = migratePresetId(
-            prefs.getString("theme_preset", "tokyo-night") ?: "tokyo-night"),
+            prefs.getString("theme_preset", "clozed-cream") ?: "clozed-cream"),
         customColor = prefs.getLong("theme_custom_color", 0L),
         showThinking = prefs.getBoolean("show_thinking", true)
     )
@@ -273,9 +365,12 @@ class SettingsStore(context: Context) {
     }
 
     fun save(s: AiSettings) {
+        val pool = s.effectiveKeys()
         prefs.edit()
             .putString("base_url", s.baseUrl.trim())
-            .putString("api_key_enc", encrypt(s.apiKey))
+            .putString("api_keys_enc", encrypt(keyPoolJson(pool)))
+            // Legacy mirror of the first key (downgrade compatibility).
+            .putString("api_key_enc", encrypt(pool.firstOrNull()?.key ?: s.apiKey))
             .putString("model", s.model.trim())
             .putFloat("temperature", s.temperature)
             .putString("fallback_model", s.fallbackModel.trim())
@@ -379,7 +474,14 @@ class AiStreamCall {
 
 /** Thrown when streaming failed before any text arrived, so the caller can
  *  safely retry with the plain non-streaming request. */
-class StreamUnavailableException(message: String) : Exception(message)
+class StreamUnavailableException(
+    message: String,
+    val httpCode: Int = 0,
+    val retryAfterMs: Long = 0L
+) : Exception(message) {
+    val rotatable: Boolean get() = httpCode == 429 || httpCode == 402 ||
+        httpCode == 401 || httpCode == 403
+}
 
 /** Assistant reply split into visible answer + model reasoning (thinking). */
 data class AiReply(val text: String, val reasoning: String = "")
@@ -537,6 +639,21 @@ object AiClient {
         }
     }
 
+    /** Retry-After header (seconds or HTTP date) as milliseconds, 0 if absent. */
+    private fun retryAfterMs(conn: HttpURLConnection): Long {
+        val raw = conn.getHeaderField("Retry-After")?.trim() ?: return 0L
+        raw.toLongOrNull()?.let { return (it * 1000L).coerceIn(0L, 24L * 3600_000L) }
+        return try {
+            val date = java.text.SimpleDateFormat(
+                "EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US).parse(raw)
+            if (date == null) 0L
+            else (date.time - System.currentTimeMillis()).coerceIn(0L, 24L * 3600_000L)
+        } catch (e: Exception) { 0L }
+    }
+
+    private fun httpError(conn: HttpURLConnection, code: Int, body: String) =
+        ProviderHttpException(code, errorMessage(code, body), retryAfterMs(conn), body)
+
     /** GET {base}/models -> list of model ids. Throws with a readable message. */
     fun fetchModels(settings: AiSettings): List<String> {
         val base = normalizeBase(settings.baseUrl)
@@ -544,7 +661,7 @@ object AiClient {
         val conn = open("$base/models", settings, "GET")
         try {
             val (code, body) = readBody(conn)
-            if (code !in 200..299) throw IllegalStateException(errorMessage(code, body))
+            if (code !in 200..299) throw httpError(conn, code, body)
             val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
             val ids = mutableListOf<String>()
             for (i in 0 until data.length()) {
@@ -580,7 +697,7 @@ object AiClient {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             val (code, body) = readBody(conn)
-            if (code !in 200..299) throw IllegalStateException(errorMessage(code, body))
+            if (code !in 200..299) throw httpError(conn, code, body)
             val message = JSONObject(body).optJSONArray("choices")
                 ?.optJSONObject(0)?.optJSONObject("message")
             val content = message?.opt("content") as? String ?: ""
@@ -665,12 +782,15 @@ object AiClient {
                         BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
                     } ?: ""
                 } catch (e: Exception) { "" }
-                // Nothing received yet: safe for the caller to retry non-streaming,
-                // unless this is clearly an auth/endpoint problem worth surfacing.
+                // Nothing received yet: safe for the caller to retry
+                // non-streaming or with the next key. Auth/endpoint
+                // problems surface directly (rotation wrapper sees the
+                // ProviderHttpException and may still try another key).
                 if (code == 401 || code == 403 || code == 404) {
-                    throw IllegalStateException(errorMessage(code, body))
+                    throw httpError(conn, code, body)
                 }
-                throw StreamUnavailableException(errorMessage(code, body))
+                throw StreamUnavailableException(
+                    errorMessage(code, body), code, retryAfterMs(conn))
             }
             onConnected()
             val contentType = conn.contentType ?: ""
@@ -771,7 +891,224 @@ object AiClient {
             null
         }
     }
+    // ------------------------------------------------------ Key rotation
+
+    private fun cooldownFor(code: Int, retryAfterMs: Long, body: String): Pair<Long, Boolean> {
+        val now = System.currentTimeMillis()
+        val quota = code == 402 || body.lowercase().let {
+            it.contains("quota") || it.contains("insufficient") ||
+                it.contains("billing") || it.contains("credit")
+        }
+        return when {
+            retryAfterMs > 0 -> (now + retryAfterMs) to quota
+            code == 429 -> (now + 60_000L) to quota
+            quota -> (now + 6L * 3600_000L) to true
+            code == 401 || code == 403 -> (now + 24L * 3600_000L) to true
+            else -> (now + 60_000L) to false
+        }
+    }
+
+    private fun rotatableCode(e: Exception): Triple<Int, Long, String>? = when (e) {
+        is ProviderHttpException ->
+            if (e.rotatable) Triple(e.code, e.retryAfterMs, e.body) else null
+        is StreamUnavailableException ->
+            if (e.rotatable) Triple(e.httpCode, e.retryAfterMs, "") else null
+        else -> null
+    }
+
+    /**
+     * Runs [block] with each healthy key in pool order. On a rate-limit /
+     * quota / invalid-key failure the key is put in cooldown (Retry-After
+     * respected) and the SAME request retries with the next key, so the
+     * user sees one continuous request. [canRetry] lets streaming refuse
+     * a retry after partial answer text already reached the screen.
+     * With no keys configured, runs once anonymously (local providers).
+     */
+    private fun <T> withKeyRotation(
+        settings: AiSettings,
+        call: AiStreamCall?,
+        onKeyEvent: (String) -> Unit,
+        onPoolChanged: (List<ApiKeyEntry>) -> Unit,
+        canRetry: () -> Boolean = { true },
+        block: (AiSettings) -> T
+    ): T {
+        val pool = settings.effectiveKeys().toMutableList()
+        if (pool.isEmpty()) return block(settings.copy(apiKey = ""))
+        val now = System.currentTimeMillis()
+        val candidates = pool.withIndex().filter { it.value.isHealthy(now) }
+        if (candidates.isEmpty()) {
+            val enabled = pool.filter { it.enabled && it.key.isNotBlank() }
+            if (enabled.isEmpty()) {
+                throw IllegalStateException(
+                    "All API keys are disabled. Enable a key in Settings > " +
+                        "Providers & API keys.")
+            }
+            val nextAt = enabled.minOf { it.cooldownUntil }
+            val waitSec = ((nextAt - now) / 1000L).coerceAtLeast(1L)
+            throw IllegalStateException(
+                "All ${enabled.size} API key(s) hit their limit and are " +
+                    "cooling down. Next key available in about " +
+                    (if (waitSec >= 3600) "${waitSec / 3600}h ${(waitSec % 3600) / 60}m"
+                    else if (waitSec >= 60) "${waitSec / 60}m ${waitSec % 60}s"
+                    else "${waitSec}s") +
+                    ". You can reset keys in Settings > Providers & API keys.")
+        }
+        var lastError: Exception? = null
+        for ((index, entry) in candidates) {
+            if (call?.cancelled == true) throw InterruptedException("Cancelled")
+            try {
+                val result = block(settings.copy(apiKey = entry.key))
+                // Success: clear any stale error/cooldown on this key.
+                val updated = entry.copy(
+                    cooldownUntil = 0L, flagged = false, lastError = "",
+                    lastUsedAt = System.currentTimeMillis())
+                if (updated != entry) {
+                    pool[index] = updated
+                    onPoolChanged(pool.toList())
+                }
+                return result
+            } catch (e: Exception) {
+                if (call?.cancelled == true || e is InterruptedException) throw e
+                val rot = rotatableCode(e)
+                if (rot == null || !canRetry()) throw e
+                val (code, retryAfter, body) = rot
+                val (until, flagged) = cooldownFor(code, retryAfter, body)
+                pool[index] = entry.copy(
+                    cooldownUntil = until, flagged = flagged,
+                    lastError = "HTTP $code — " +
+                        (e.message ?: "request failed").lineSequence()
+                            .firstOrNull().orEmpty().take(160),
+                    lastUsedAt = System.currentTimeMillis())
+                onPoolChanged(pool.toList())
+                lastError = e
+                val next = candidates.firstOrNull { it.index > index }
+                if (next != null) {
+                    onKeyEvent(
+                        "${entry.displayLabel(index)} limit reached " +
+                            "(HTTP $code) — switched to " +
+                            "${next.value.displayLabel(next.index)} and " +
+                            "continuing without stopping.")
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("All API keys failed.")
+    }
+
+    /** Non-streaming chat with automatic key rotation. */
+    fun chatWithRotation(
+        settings: AiSettings, system: String, user: String,
+        call: AiStreamCall? = null,
+        onKeyEvent: (String) -> Unit = {},
+        onPoolChanged: (List<ApiKeyEntry>) -> Unit = {}
+    ): AiReply = withKeyRotation(settings, call, onKeyEvent, onPoolChanged) {
+        chat(it, system, user, call)
+    }
+
+    /**
+     * Streaming chat with key rotation. Retries on the next key only
+     * while no answer text has streamed yet; partial answers are kept
+     * and the error surfaces instead of duplicating text.
+     */
+    fun chatStreamWithRotation(
+        settings: AiSettings, system: String, user: String,
+        call: AiStreamCall,
+        onConnected: () -> Unit = {},
+        onFirstToken: () -> Unit = {},
+        onReasoning: (String) -> Unit = {},
+        onKeyEvent: (String) -> Unit = {},
+        onPoolChanged: (List<ApiKeyEntry>) -> Unit = {},
+        onDelta: (String) -> Unit
+    ): AiReply {
+        var answerChars = 0
+        return withKeyRotation(
+            settings, call, onKeyEvent, onPoolChanged,
+            canRetry = { answerChars == 0 }
+        ) { used ->
+            chatStream(
+                used, system, user, call,
+                onConnected = onConnected,
+                onFirstToken = onFirstToken,
+                onReasoning = onReasoning,
+                onDelta = { delta -> answerChars += delta.length; onDelta(delta) }
+            )
+        }
+    }
+
+    /** Fetch models trying healthy keys; also reports which key worked. */
+    fun fetchModelsWithKey(
+        settings: AiSettings,
+        onKeyEvent: (String) -> Unit = {},
+        onPoolChanged: (List<ApiKeyEntry>) -> Unit = {}
+    ): Pair<List<String>, ApiKeyEntry?> {
+        var used: ApiKeyEntry? = null
+        val models = withKeyRotation(settings, null, onKeyEvent, onPoolChanged) { usedSettings ->
+            used = settings.effectiveKeys()
+                .firstOrNull { it.key == usedSettings.apiKey && it.key.isNotBlank() }
+            fetchModels(usedSettings)
+        }
+        return models to used
+    }
+
+    /**
+     * One non-streaming chat round with OpenAI-style tools (for MCP).
+     * [messages] and [tools] are raw JSON arrays the caller maintains.
+     * Returns the assistant message object (content / reasoning /
+     * tool_calls). Key rotation applies like everywhere else.
+     */
+    fun chatWithTools(
+        settings: AiSettings,
+        messages: JSONArray,
+        tools: JSONArray,
+        call: AiStreamCall? = null,
+        onKeyEvent: (String) -> Unit = {},
+        onPoolChanged: (List<ApiKeyEntry>) -> Unit = {}
+    ): JSONObject {
+        val base = normalizeBase(settings.baseUrl)
+        if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
+        if (settings.model.isBlank()) throw IllegalStateException(
+            "Set a model name in Settings (or tap \"Fetch models\" to pick one)."
+        )
+        return withKeyRotation(settings, call, onKeyEvent, onPoolChanged) { used ->
+            val payload = JSONObject().apply {
+                put("model", used.model.trim())
+                put("temperature", used.temperature.toDouble())
+                put("stream", false)
+                put("messages", messages)
+                if (tools.length() > 0) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+            }
+            val conn = open("$base/chat/completions", used, "POST")
+            call?.connection = conn
+            try {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use {
+                    it.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+                val (code, body) = readBody(conn)
+                if (code !in 200..299) throw httpError(conn, code, body)
+                JSONObject(body).optJSONArray("choices")
+                    ?.optJSONObject(0)?.optJSONObject("message")
+                    ?: throw IllegalStateException(
+                        "The provider replied without a message. " +
+                            "Is this an OpenAI-compatible chat endpoint?")
+            } finally {
+                if (call?.connection === conn) call.connection = null
+                conn.disconnect()
+            }
+        }
+    }
+
+    /** Reasoning text carried on an assistant message object, if any. */
+    fun messageReasoning(message: JSONObject?): String = reasoningOf(message)
+
+    /** Splits think-tags out of a complete reply (public for tool rounds). */
+    fun splitThinkTags(content: String, fieldReasoning: String): AiReply =
+        splitReply(content, fieldReasoning)
 }
+
 
 /** First fenced code block in a markdown reply, or null. */
 fun extractCodeBlock(markdown: String): String? {

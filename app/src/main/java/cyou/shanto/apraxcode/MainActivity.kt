@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
@@ -161,6 +162,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -199,6 +201,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 // ------------------------------------------------------------- Theme system
 //
@@ -220,8 +224,18 @@ data class ThemePreset(
     fun colors(dark: Boolean): ThemeColors = if (dark) darkColors else lightColors
 }
 
-// Developer-loved palettes, each with hand-tuned dark AND light variants.
+// Warm cream/rust default (Clozed-style design language) plus
+// developer-loved palettes, each with hand-tuned dark AND light variants.
 val ThemePresets = listOf(
+    ThemePreset("clozed-cream", "Clozed Cream",
+        // Warm dark variant: near-black brown, cream text, rust accent.
+        ThemeColors(Color(0xFF171210), Color(0xFF211A16), Color(0xFF2A211B),
+            Color(0xFF3A2E26), Color(0xFFF3E9DF), Color(0xFFB09A89),
+            Color(0xFFD97B4A), Color(0xFFE09A5F), Color(0xFFB98A5E)),
+        // Cream light variant matching the reference design.
+        ThemeColors(Color(0xFFFAF6F1), Color(0xFFFFFFFF), Color(0xFFF3ECE3),
+            Color(0xFFE4DAD0), Color(0xFF2B211B), Color(0xFF8A7B6E),
+            Color(0xFFB4552D), Color(0xFFC96F3B), Color(0xFF8C5A33))),
     ThemePreset("tokyo-night", "Tokyo Night",
         ThemeColors(Color(0xFF1A1B26), Color(0xFF1F2335), Color(0xFF24283B),
             Color(0xFF333A54), Color(0xFFC0CAF5), Color(0xFF8B93B8),
@@ -321,16 +335,12 @@ fun buildPalette(appearance: AppearanceSettings, systemDark: Boolean): AppPalett
             a3 = mix(a3, Color.Black, 0.15f)
         }
     }
-    // Agent-app surfaces: near-black in dark mode, soft blue-white in
-    // light mode. Each preset keeps its hue, text and accent identity;
-    // only the surface depth changes, so themes stay recognisable.
-    val bg = if (dark) mix(c.bg, Color(0xFF060708), 0.62f)
-             else mix(c.bg, Color(0xFFF6F9FE), 0.55f)
-    val surface1 = if (dark) mix(c.surface1, Color(0xFF0B0D0F), 0.52f)
-                   else mix(c.surface1, Color.White, 0.35f)
-    val surface2 = if (dark) mix(c.surface2, Color(0xFF14181C), 0.42f)
-                   else mix(c.surface2, Color(0xFFEDF2FA), 0.35f)
-    val border = if (dark) mix(c.border, Color(0xFF23282E), 0.45f) else c.border
+    // Hand-tuned preset surfaces are used as-is so the warm cream
+    // default (and every other preset) keeps its exact character.
+    val bg = c.bg
+    val surface1 = c.surface1
+    val surface2 = c.surface2
+    val border = c.border
     val headerTint = if (dark) 0.08f else 0.06f
     val bubbleDarken = if (dark) 0.45f else 0.30f
     return AppPalette(
@@ -405,6 +415,24 @@ fun formatElapsed(ms: Long): String {
 
 fun formatCount(n: Int): String = String.format("%,d", n)
 
+/** Serif display type for headings (Chats, Settings, screen titles). */
+val DisplayFont: FontFamily = FontFamily.Serif
+
+fun formatRelativeTime(epochMs: Long): String {
+    val diff = System.currentTimeMillis() - epochMs
+    val minutes = diff / 60_000L
+    val hours = diff / 3_600_000L
+    val days = diff / 86_400_000L
+    return when {
+        diff < 60_000L -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        hours < 24 -> if (hours == 1L) "1 hour ago" else "$hours hours ago"
+        days < 7 -> if (days == 1L) "1 day ago" else "$days days ago"
+        else -> java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.US)
+            .format(java.util.Date(epochMs))
+    }
+}
+
 /** Gradient primary button used across the app. */
 @Composable
 fun GradientButton(
@@ -414,6 +442,7 @@ fun GradientButton(
 ) {
     Box(
         modifier = modifier
+            .shadow(if (enabled) 6.dp else 0.dp, RoundedCornerShape(50))
             .clip(RoundedCornerShape(50))
             .background(if (enabled) AccentBrush else Brush.linearGradient(listOf(Surface2, Surface2)))
             .clickable(enabled = enabled) { onClick() }
@@ -531,14 +560,26 @@ class AiActivityState {
     var startedAt by mutableStateOf(0L)
     var elapsedMs by mutableStateOf(0L)
     var failedStage by mutableStateOf(2)
+    /** Note shown when API-key rotation switches keys mid-request. */
+    var keyNote by mutableStateOf<String?>(null)
+    /** Live MCP tool calls for this request. */
+    val toolEvents = mutableStateListOf<ToolEventState>()
     var call: AiStreamCall? = null
     var job: Job? = null
+}
+
+/** One MCP tool call in the live timeline. Status: 0 running, 1 done, 2 error. */
+class ToolEventState(
+    val serverName: String, val toolName: String, val argsSummary: String
+) {
+    var status by mutableStateOf(0)
+    var detail by mutableStateOf("")
 }
 
 // Agent-first navigation: the AI session is the home screen, the file
 // browser is the project workspace, then editor, browser and settings.
 enum class Screen(val label: String, val icon: ImageVector) {
-    Ai("Agent", Icons.Filled.AutoAwesome),
+    Ai("Chats", Icons.Filled.Comment),
     Files("Projects", Icons.Filled.FolderOpen),
     Editor("Code", Icons.Filled.Code),
     Browser("Browser", Icons.Filled.Public),
@@ -705,6 +746,7 @@ fun AppRoot() {
     }
     var aiBusy by remember { mutableStateOf(false) }
     val aiActivity = remember { AiActivityState() }
+    var mcpServers by remember { mutableStateOf(store.loadMcpServers()) }
 
     var dialogMessage by remember { mutableStateOf<String?>(null) }
 
@@ -847,33 +889,20 @@ fun AppRoot() {
             containerColor = Bg,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-              Column {
-                Box(modifier = Modifier.fillMaxWidth().background(HeaderBrush)) {
+              if (screen != Screen.Ai) Column {
+                Box(modifier = Modifier.fillMaxWidth().background(Bg)) {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Transparent
                         ),
                         title = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier.size(36.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(AccentBrush),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        if (screen == Screen.Ai) Icons.Filled.AutoAwesome
-                                        else screen.icon,
-                                        contentDescription = null,
-                                        tint = Color.White, modifier = Modifier.size(20.dp))
-                                }
-                                Spacer(Modifier.width(11.dp))
                                 Column {
                                     Text(
-                                        if (screen == Screen.Ai) "Aprax Code"
-                                        else screen.label,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp, color = TextMain)
+                                        screen.label,
+                                        fontFamily = DisplayFont,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 26.sp, color = Teal)
                                     Text(
                                         when (screen) {
                                             Screen.Files -> stack.joinToString(" / ") { it.second }
@@ -922,7 +951,7 @@ fun AppRoot() {
                 if (!wide) {
                   Column {
                     HorizontalDivider(color = CardBorder)
-                    NavigationBar(containerColor = Surface1, tonalElevation = 0.dp) {
+                    NavigationBar(containerColor = Bg, tonalElevation = 0.dp) {
                         Screen.values().forEach { s ->
                             NavigationBarItem(
                                 selected = screen == s,
@@ -945,7 +974,7 @@ fun AppRoot() {
         ) { padding ->
             Row(modifier = Modifier.fillMaxSize().padding(padding)) {
                 if (wide) {
-                    NavigationRail(containerColor = Surface1) {
+                    NavigationRail(containerColor = Bg) {
                         Spacer(Modifier.height(14.dp))
                         Box(
                             modifier = Modifier.size(40.dp)
@@ -1014,6 +1043,11 @@ fun AppRoot() {
                             onSave = { saveTab(it) },
                             settings = settings,
                             onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
+                            onSettingsChanged = { settings = it; store.save(it) },
+                            mcpServers = mcpServers,
+                            onMcpServersChange = {
+                                mcpServers = it; store.saveMcpServers(it)
+                            },
                             appearance = appearance,
                             onAppearanceChange = { updateAppearance(it) },
                             editorSettings = editorSettings,
@@ -1024,6 +1058,7 @@ fun AppRoot() {
                             rootUri = rootUri,
                             onAiBusy = { aiBusy = it },
                             goSettings = { screen = Screen.Settings },
+                            goBrowser = { screen = Screen.Browser },
                             goFiles = { screen = Screen.Files },
                             snack = { snack(it) },
                             onError = { dialogMessage = it }
@@ -1067,6 +1102,16 @@ fun AppRoot() {
                                 onSave = { saveTab(it) },
                                 settings = settings,
                                 onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
+                                onSettingsChanged = { settings = it; store.save(it) },
+                                mcpServers = mcpServers,
+                                onMcpServersChange = {
+                                    mcpServers = it; store.saveMcpServers(it)
+                                },
+                            onSettingsChanged = { settings = it; store.save(it) },
+                            mcpServers = mcpServers,
+                            onMcpServersChange = {
+                                mcpServers = it; store.saveMcpServers(it)
+                            },
                                 appearance = appearance,
                                 onAppearanceChange = { updateAppearance(it) },
                                 editorSettings = editorSettings,
@@ -1077,6 +1122,7 @@ fun AppRoot() {
                             rootUri = rootUri,
                                 onAiBusy = { aiBusy = it },
                                 goSettings = { screen = Screen.Settings },
+                                goBrowser = { screen = Screen.Browser },
                                 goFiles = { screen = Screen.Files },
                                 snack = { snack(it) },
                                 onError = { dialogMessage = it }
@@ -1107,6 +1153,9 @@ fun ContentPane(
     onSelectTab: (Int) -> Unit, onCloseTab: (Int) -> Unit,
     onSave: (TabState) -> Unit,
     settings: AiSettings, onSettingsSaved: (AiSettings) -> Unit,
+    onSettingsChanged: (AiSettings) -> Unit = {},
+    mcpServers: List<McpServer> = emptyList(),
+    onMcpServersChange: (List<McpServer>) -> Unit = {},
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
     editorSettings: EditorSettings = EditorSettings(),
@@ -1114,6 +1163,7 @@ fun ContentPane(
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
     aiActivity: AiActivityState, rootUri: Uri? = null,
     goSettings: () -> Unit, goFiles: () -> Unit,
+    goBrowser: () -> Unit = {},
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
     AnimatedContent(
@@ -1137,10 +1187,20 @@ fun ContentPane(
                 chat = chat, busy = aiBusy, onBusy = onAiBusy,
                 activity = aiActivity, animMs = animMs,
                 showThinking = appearance.showThinking,
+                mcpServers = mcpServers,
+                onSettingsChanged = onSettingsChanged,
+                goBrowser = goBrowser,
                 goSettings = goSettings, snack = snack
             )
             Screen.Settings -> SettingsPane(
                 settings = settings, onSaved = onSettingsSaved,
+                mcpServers = mcpServers,
+                onMcpServersChange = onMcpServersChange,
+                onKeyPoolChange = { pool ->
+                    onSettingsChanged(settings.copy(
+                        apiKeys = pool,
+                        apiKey = pool.firstOrNull()?.key ?: ""))
+                },
                 appearance = appearance, onAppearanceChange = onAppearanceChange,
                 editorSettings = editorSettings,
                 onEditorSettingsChange = onEditorSettingsChange,
@@ -2845,6 +2905,70 @@ fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCanc
                     Text(note, fontSize = 12.sp, color = TextMain)
                 }
             }
+            activity.keyNote?.let { note ->
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(Teal.copy(alpha = 0.10f))
+                        .border(1.dp, Teal.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.SwapHoriz, contentDescription = null,
+                        tint = Teal, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(note, fontSize = 12.sp, color = TextMain)
+                }
+            }
+            if (activity.toolEvents.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text("MCP tool calls", fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold, color = Muted)
+                Spacer(Modifier.height(6.dp))
+                activity.toolEvents.forEach { event ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when (event.status) {
+                            1 -> Icon(Icons.Filled.CheckCircle,
+                                contentDescription = null, tint = Teal,
+                                modifier = Modifier.size(17.dp))
+                            2 -> Icon(Icons.Filled.Warning,
+                                contentDescription = null, tint = RedSoft,
+                                modifier = Modifier.size(17.dp))
+                            else -> CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = Sky, strokeWidth = 2.dp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${event.serverName} \u2022 ${event.toolName}",
+                                fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                color = TextMain, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            val sub = listOf(event.argsSummary, event.detail)
+                                .filter { it.isNotBlank() }.joinToString(" \u2022 ")
+                            if (sub.isNotBlank()) {
+                                Text(sub, fontSize = 11.sp, color = Muted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Text(
+                            when (event.status) {
+                                1 -> "done"; 2 -> "error"; else -> "running"
+                            },
+                            fontSize = 11.sp,
+                            color = when (event.status) {
+                                1 -> Teal; 2 -> RedSoft; else -> Sky
+                            },
+                            fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             activity.errorText?.let { err ->
                 Spacer(Modifier.height(10.dp))
                 Text(err, fontSize = 13.sp, color = RedSoft)
@@ -3228,11 +3352,316 @@ fun QuickAction(icon: ImageVector, label: String, enabled: Boolean, onClick: () 
     }
 }
 
+/**
+ * Chats home in the warm cream/rust design language: top icon row,
+ * large serif title, search field, live status pill, session cards
+ * with avatar tiles, and a floating "+ New session" gradient pill.
+ */
+@Composable
+fun ChatsHome(
+    sessions: List<ChatSession>,
+    currentTitle: String?,
+    currentCount: Int,
+    search: String,
+    onSearchChange: (String) -> Unit,
+    modelLabel: String,
+    hostLabel: String,
+    onImport: () -> Unit,
+    onRefresh: () -> Unit,
+    onBrowser: () -> Unit,
+    onSettings: () -> Unit,
+    onNewSession: () -> Unit,
+    onOpenCurrent: () -> Unit,
+    onLoad: (ChatSession) -> Unit,
+    onDelete: (ChatSession) -> Unit,
+    onRename: (ChatSession, String) -> Unit,
+    onExport: (ChatSession) -> Unit
+) {
+    var renameTarget by remember { mutableStateOf<ChatSession?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    val query = search.trim().lowercase()
+    val filtered = if (query.isEmpty()) sessions else sessions.filter { session ->
+        session.title.lowercase().contains(query) ||
+            session.messages.any { it.text.lowercase().contains(query) }
+    }
+    val showCurrent = currentCount > 0 &&
+        (query.isEmpty() ||
+            (currentTitle ?: "").lowercase().contains(query))
+
+    Box(modifier = Modifier.fillMaxSize().background(Bg)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 20.dp, end = 20.dp, top = 18.dp, bottom = 110.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onImport) {
+                        Icon(Icons.Filled.Upload,
+                            contentDescription = "Import session",
+                            tint = TextMain)
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(Icons.Filled.Refresh,
+                            contentDescription = "Refresh chats",
+                            tint = TextMain)
+                    }
+                    IconButton(onClick = onBrowser) {
+                        Icon(Icons.Filled.Public,
+                            contentDescription = "Browser", tint = TextMain)
+                    }
+                    IconButton(onClick = onSettings) {
+                        Icon(Icons.Filled.Settings,
+                            contentDescription = "Settings", tint = TextMain)
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+                Text("Chats", fontFamily = DisplayFont, fontSize = 44.sp,
+                    fontWeight = FontWeight.Medium, color = Teal)
+                Spacer(Modifier.height(22.dp))
+                OutlinedTextField(
+                    value = search, onValueChange = onSearchChange,
+                    placeholder = { Text("Search chats", color = Muted) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Search, contentDescription = null,
+                            tint = Muted)
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Surface1,
+                        unfocusedContainerColor = Surface1,
+                        focusedBorderColor = Teal.copy(alpha = 0.6f),
+                        unfocusedBorderColor = CardBorder
+                    )
+                )
+                Spacer(Modifier.height(14.dp))
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Surface1)
+                        .border(1.dp, CardBorder, RoundedCornerShape(50))
+                        .padding(horizontal = 13.dp, vertical = 7.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.size(9.dp).background(
+                                if (modelLabel.isBlank()) Amber
+                                else Color(0xFF22A35A),
+                                CircleShape)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (modelLabel.isBlank())
+                                "setup needed \u2022 add your provider"
+                            else "live \u2022 on-device \u2022 $modelLabel",
+                            fontSize = 13.sp, color = TextMain, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            if (showCurrent) {
+                item {
+                    SessionCard(
+                        title = currentTitle?.take(60)
+                            ?: "Current session",
+                        subtitle = listOf(
+                            "Current session",
+                            hostLabel.ifBlank { "custom provider" },
+                            "$currentCount message(s)"
+                        ).joinToString(" \u2022 "),
+                        timeLabel = "now",
+                        onClick = onOpenCurrent,
+                        menu = null
+                    )
+                }
+            }
+            items(filtered) { session ->
+                SessionCard(
+                    title = session.title,
+                    subtitle = listOf(
+                        hostLabel.ifBlank { "custom provider" },
+                        modelLabel.ifBlank { "no model set" },
+                        "${session.messages.size} message(s)"
+                    ).joinToString(" \u2022 "),
+                    timeLabel = formatRelativeTime(session.createdAt),
+                    onClick = { onLoad(session) },
+                    menu = { dismiss ->
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Edit,
+                                    contentDescription = null)
+                            },
+                            onClick = {
+                                dismiss()
+                                renameTarget = session
+                                renameText = session.title
+                            })
+                        DropdownMenuItem(
+                            text = { Text("Export") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Share,
+                                    contentDescription = null)
+                            },
+                            onClick = { dismiss(); onExport(session) })
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Delete,
+                                    contentDescription = null, tint = RedSoft)
+                            },
+                            onClick = { dismiss(); onDelete(session) })
+                    }
+                )
+            }
+            if (!showCurrent && filtered.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(top = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            if (query.isEmpty()) "No chats yet"
+                            else "No chats match \"$search\"",
+                            fontFamily = DisplayFont, fontSize = 22.sp,
+                            color = TextMain)
+                        Text(
+                            if (query.isEmpty())
+                                "Tap New session to start coding with your agent."
+                            else "Try a different search.",
+                            fontSize = 13.sp, color = Muted,
+                            textAlign = TextAlign.Center)
+                    }
+                }
+            }
+        }
+        // Floating "+ New session" gradient pill, bottom-right.
+        Box(
+            modifier = Modifier.align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 22.dp)
+                .shadow(10.dp, RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .background(AccentBrush)
+                .clickable { onNewSession() }
+                .padding(horizontal = 22.dp, vertical = 16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Add, contentDescription = null,
+                    tint = OnAccent, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("New session", color = OnAccent, fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    renameTarget?.let { session ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename session") },
+            text = {
+                OutlinedTextField(
+                    value = renameText, onValueChange = { renameText = it },
+                    label = { Text("Title") }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (renameText.isNotBlank()) {
+                            onRename(session, renameText.trim())
+                        }
+                        renameTarget = null
+                    },
+                    enabled = renameText.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+/** One session row: avatar tile, title, subtitle, time, optional menu. */
+@Composable
+fun SessionCard(
+    title: String,
+    subtitle: String,
+    timeLabel: String,
+    onClick: () -> Unit,
+    menu: (@Composable (dismiss: () -> Unit) -> Unit)?
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Surface1)
+            .border(1.dp, CardBorder, RoundedCornerShape(20.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.linearGradient(
+                    listOf(Sky, Teal, Violet))),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                title.trim().firstOrNull()?.uppercase() ?: "A",
+                color = Color.White, fontSize = 20.sp,
+                fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                color = TextMain, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(3.dp))
+            Text(subtitle, fontSize = 13.sp, color = Muted, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(timeLabel, fontSize = 12.sp, color = Muted, maxLines = 1)
+        if (menu != null) {
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Filled.MoreVert,
+                        contentDescription = "Session options",
+                        tint = Muted)
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    menu { menuOpen = false }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun AiPane(
     settings: AiSettings, tab: TabState?,
     chat: MutableList<ChatMsg>, busy: Boolean, onBusy: (Boolean) -> Unit,
     activity: AiActivityState, animMs: Int, showThinking: Boolean = true,
+    mcpServers: List<McpServer> = emptyList(),
+    onSettingsChanged: (AiSettings) -> Unit = {},
+    goBrowser: () -> Unit = {},
     goSettings: () -> Unit, snack: (String) -> Unit
 ) {
     val scope = rememberAppScope()
@@ -3242,6 +3671,8 @@ fun AiPane(
     var includeFile by remember { mutableStateOf(true) }
     var applyConfirm by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
+    var showChats by remember { mutableStateOf(true) }
+    var chatSearch by remember { mutableStateOf("") }
     var sessions by remember { mutableStateOf(ChatStore.loadSessions(context)) }
     val listState = rememberLazyListState()
 
@@ -3271,6 +3702,7 @@ fun AiPane(
                         chat.clear()
                         chat.addAll(messages)
                         activity.visible = false
+                        showChats = false
                         snack("Imported ${messages.size} message(s); previous chat saved to History")
                     }
                 } catch (e: Exception) {
@@ -3281,15 +3713,22 @@ fun AiPane(
     }
 
     fun newChatSession() {
-        if (chat.isEmpty()) {
-            snack("This session is already empty")
-            return
+        if (chat.isNotEmpty()) {
+            ChatStore.archive(context, chat.toList())
+            sessions = ChatStore.loadSessions(context)
+            chat.clear()
+            activity.visible = false
+            snack("Saved to History \u2014 new session started")
         }
-        ChatStore.archive(context, chat.toList())
+        showChats = false
+    }
+
+    BackHandler(enabled = !showChats && !busy) {
         sessions = ChatStore.loadSessions(context)
-        chat.clear()
-        activity.visible = false
-        snack("Saved to History \u2014 new session started")
+        showChats = true
+    }
+    LaunchedEffect(showChats) {
+        if (showChats) sessions = ChatStore.loadSessions(context)
     }
 
     // Live elapsed timer while a request runs.
@@ -3322,6 +3761,7 @@ fun AiPane(
     fun send(prompt: String) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty() || busy) return
+        showChats = false
         input = ""
         chat.add(ChatMsg("user", trimmed))
 
@@ -3338,6 +3778,8 @@ fun AiPane(
         activity.connectLabel = listOf(host, settings.model)
             .filter { it.isNotBlank() }.joinToString(" • ")
         activity.fallbackNote = null
+        activity.keyNote = null
+        activity.toolEvents.clear()
         activity.errorText = null
         activity.summary = null
         activity.streamText = ""
@@ -3401,6 +3843,18 @@ fun AiPane(
                 var usedFallback = false
                 var modelFallbackUsed = false
                 var answerStarted = false
+                var mcpToolsUsed = 0
+                var mcpUsed = false
+                // Pool status (cooldowns, last used) is persisted as
+                // rotation happens, without interrupting the request.
+                var liveSettings = settings
+                fun poolChanged(pool: List<ApiKeyEntry>) {
+                    liveSettings = liveSettings.copy(
+                        apiKeys = pool,
+                        apiKey = pool.firstOrNull()?.key ?: "")
+                    onSettingsChanged(liveSettings)
+                }
+                fun keyEvent(note: String) { activity.keyNote = note }
                 fun pushThinkingUi() {
                     activity.thinkingText = synchronized(thinkSb) { thinkSb.toString() }
                     activity.thinkingChars = thinkSb.length
@@ -3412,8 +3866,11 @@ fun AiPane(
                 suspend fun attempt(usedSettings: AiSettings): AiReply {
                     return try {
                     withContext(Dispatchers.IO) {
-                        AiClient.chatStream(
-                            usedSettings, system = system, user = userContent, call = call,
+                        AiClient.chatStreamWithRotation(
+                            usedSettings.copy(apiKeys = liveSettings.apiKeys),
+                            system = system, user = userContent, call = call,
+                            onKeyEvent = ::keyEvent,
+                            onPoolChanged = ::poolChanged,
                             onConnected = { activity.stage = 2 },
                             onFirstToken = {
                                 answerStarted = true
@@ -3461,11 +3918,15 @@ fun AiPane(
                     // is merged below without duplicating it.
                     pushThinkingUi()
                     withContext(Dispatchers.IO) {
-                        AiClient.chat(usedSettings, system = system, user = userContent, call = call)
+                        AiClient.chatWithRotation(
+                            usedSettings.copy(apiKeys = liveSettings.apiKeys),
+                            system = system, user = userContent, call = call,
+                            onKeyEvent = ::keyEvent,
+                            onPoolChanged = ::poolChanged)
                     }
                     }
                 }
-                val reply: AiReply = try {
+                suspend fun plainAttempt(): AiReply = try {
                     attempt(settings)
                 } catch (e: Exception) {
                     val fallback = settings.fallbackModel.trim()
@@ -3490,6 +3951,199 @@ fun AiPane(
                     activity.receivedChars = 0
                     answerStarted = false
                     attempt(settings.copy(model = fallback))
+                }
+
+                /**
+                 * MCP agent loop: discover enabled servers' tools, offer
+                 * them to the provider as functions, execute tool calls,
+                 * feed results back, up to 8 rounds. Returns null when
+                 * no MCP tools are available (plain chat continues).
+                 */
+                suspend fun mcpAttempt(): AiReply? {
+                    val enabled = mcpServers.filter {
+                        it.enabled && it.url.isNotBlank()
+                    }
+                    if (enabled.isEmpty()) return null
+                    activity.stage = 1
+                    val sessions = mutableMapOf<String, McpSession>()
+                    val discovered = mutableListOf<McpTool>()
+                    val failures = mutableListOf<String>()
+                    withContext(Dispatchers.IO) {
+                        for (server in enabled) {
+                            if (call.cancelled) throw InterruptedException("Cancelled")
+                            try {
+                                val session = McpSession(server, call)
+                                val tools = session.listTools()
+                                sessions[server.id] = session
+                                discovered += tools
+                            } catch (e: Exception) {
+                                if (call.cancelled) throw e
+                                failures += "${server.displayName()}: " +
+                                    (e.message ?: e.javaClass.simpleName)
+                            }
+                        }
+                    }
+                    if (discovered.isEmpty()) {
+                        activity.fallbackNote =
+                            "MCP: no tools available" +
+                                (if (failures.isNotEmpty())
+                                    " (${failures.joinToString("; ")})" else "") +
+                                ". Continuing as plain chat."
+                        return null
+                    }
+                    mcpUsed = true
+                    if (failures.isNotEmpty()) {
+                        activity.fallbackNote =
+                            "MCP server(s) unavailable: " +
+                                failures.joinToString("; ")
+                    }
+                    // OpenAI function names: [a-zA-Z0-9_-]{1,64}.
+                    val byFunctionName = mutableMapOf<String, McpTool>()
+                    val toolsJson = JSONArray()
+                    discovered.forEachIndexed { idx, tool ->
+                        val safe = tool.name.replace(
+                            Regex("[^A-Za-z0-9_-]"), "_").take(48)
+                        var fnName = "mcp${idx}_$safe"
+                        var suffix = 2
+                        while (byFunctionName.containsKey(fnName)) {
+                            fnName = "mcp${idx}_${safe}_${suffix++}"
+                        }
+                        byFunctionName[fnName] = tool
+                        val schema = try {
+                            JSONObject(tool.inputSchemaJson)
+                        } catch (e: Exception) {
+                            JSONObject().put("type", "object")
+                                .put("properties", JSONObject())
+                        }
+                        if (!schema.has("type")) schema.put("type", "object")
+                        if (!schema.has("properties")) {
+                            schema.put("properties", JSONObject())
+                        }
+                        toolsJson.put(JSONObject().apply {
+                            put("type", "function")
+                            put("function", JSONObject().apply {
+                                put("name", fnName)
+                                put("description",
+                                    "[${tool.serverName}] " + tool.description)
+                                put("parameters", schema)
+                            })
+                        })
+                    }
+                    val messages = JSONArray().apply {
+                        put(JSONObject().put("role", "system").put("content",
+                            system + " You can call the provided MCP tools " +
+                                "when they help answer. Prefer tools over " +
+                                "guessing for live or external data."))
+                        put(JSONObject().put("role", "user")
+                            .put("content", userContent))
+                    }
+                    var round = 0
+                    while (round <= 8) {
+                        if (call.cancelled) throw CancellationException()
+                        activity.stage = 2
+                        val message = withContext(Dispatchers.IO) {
+                            AiClient.chatWithTools(
+                                settings.copy(apiKeys = liveSettings.apiKeys),
+                                messages, toolsJson, call,
+                                onKeyEvent = ::keyEvent,
+                                onPoolChanged = ::poolChanged)
+                        }
+                        val reasoning = AiClient.messageReasoning(message)
+                        if (reasoning.isNotBlank()) {
+                            if (activity.thinkingStartedAt == 0L) {
+                                activity.thinkingStartedAt =
+                                    System.currentTimeMillis()
+                            }
+                            synchronized(thinkSb) { thinkSb.append(reasoning) }
+                            pushThinkingUi()
+                        }
+                        val toolCalls = message.optJSONArray("tool_calls")
+                        if (toolCalls == null || toolCalls.length() == 0) {
+                            val content = message.opt("content") as? String ?: ""
+                            val split = AiClient.splitThinkTags(content, "")
+                            if (split.reasoning.isNotBlank()) {
+                                synchronized(thinkSb) {
+                                    thinkSb.append(split.reasoning)
+                                }
+                                pushThinkingUi()
+                            }
+                            activity.stage = 3
+                            return AiReply(split.text, "")
+                        }
+                        if (round == 8) {
+                            throw IllegalStateException(
+                                "MCP tool round limit (8) reached without " +
+                                    "a final answer. Try a narrower request.")
+                        }
+                        messages.put(message)
+                        for (i in 0 until toolCalls.length()) {
+                            if (call.cancelled) throw CancellationException()
+                            val tc = toolCalls.optJSONObject(i) ?: continue
+                            val fn = tc.optJSONObject("function")
+                            val fnName = fn?.optString("name") ?: ""
+                            val argsRaw = fn?.optString("arguments") ?: "{}"
+                            val tool = byFunctionName[fnName]
+                            val event = ToolEventState(
+                                tool?.serverName ?: "MCP",
+                                tool?.name ?: fnName,
+                                argsRaw.replace("\n", " ").take(120))
+                            activity.toolEvents.add(event)
+                            val resultText: String = try {
+                                if (tool == null) {
+                                    throw IllegalStateException(
+                                        "Unknown tool: $fnName")
+                                }
+                                val args = try {
+                                    if (argsRaw.isBlank()) JSONObject()
+                                    else JSONObject(argsRaw)
+                                } catch (e: Exception) { JSONObject() }
+                                val out = withContext(Dispatchers.IO) {
+                                    val session = sessions[tool.serverId]
+                                        ?: McpSession(
+                                            enabled.first { it.id == tool.serverId },
+                                            call).also {
+                                                sessions[tool.serverId] = it
+                                            }
+                                    session.callTool(tool.name, args)
+                                }
+                                event.status = 1
+                                event.detail =
+                                    "${formatCount(out.length)} chars returned"
+                                mcpToolsUsed++
+                                out.take(8000)
+                            } catch (e: Exception) {
+                                if (call.cancelled) throw e
+                                event.status = 2
+                                event.detail = (e.message
+                                    ?: e.javaClass.simpleName).take(160)
+                                "Error: " + (e.message
+                                    ?: e.javaClass.simpleName)
+                            }
+                            messages.put(JSONObject().apply {
+                                put("role", "tool")
+                                put("tool_call_id", tc.optString("id"))
+                                put("content", resultText)
+                            })
+                        }
+                        round++
+                    }
+                    throw IllegalStateException("MCP tool loop ended unexpectedly.")
+                }
+
+                val reply: AiReply = try {
+                    mcpAttempt() ?: plainAttempt()
+                } catch (e: ProviderHttpException) {
+                    // Provider/model rejects tools: fall back to plain
+                    // chat (only before any tool actually ran).
+                    if ((e.code == 400 || e.code == 422) &&
+                        mcpToolsUsed == 0 && !call.cancelled
+                    ) {
+                        activity.fallbackNote =
+                            "This provider/model rejected MCP tools " +
+                                "(HTTP ${e.code}). Continuing as plain chat."
+                        activity.toolEvents.clear()
+                        plainAttempt()
+                    } else throw e
                 }
                 if (call.cancelled) throw CancellationException()
                 // Merge reasoning: streamed thinking wins; append fallback
@@ -3520,9 +4174,13 @@ fun AiPane(
                 }
                 activity.summary = "Done in ${formatElapsed(activity.elapsedMs)}" +
                     " • ${formatCount(reply.text.length)} chars" +
-                    (if (usedFallback) " • non-streaming" else " • streamed live") +
-                    if (modelFallbackUsed)
-                        " • fallback model ${settings.fallbackModel.trim()}" else ""
+                    (if (mcpUsed) " • via MCP tools"
+                     else if (usedFallback) " • non-streaming"
+                     else " • streamed live") +
+                    (if (modelFallbackUsed)
+                        " • fallback model ${settings.fallbackModel.trim()}" else "") +
+                    if (mcpToolsUsed > 0)
+                        " • $mcpToolsUsed MCP tool call(s)" else ""
                 chat.add(ChatMsg(
                     "assistant", reply.text,
                     reasoning = synchronized(thinkSb) { thinkSb.toString() },
@@ -3583,20 +4241,75 @@ fun AiPane(
         activity.job = job
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(Bg).imePadding()) {
-        // Agent home header: greeting, session actions, model selector
+    if (showChats && !busy) {
+        ChatsHome(
+            sessions = sessions,
+            currentTitle = chat.firstOrNull { it.role == "user" }?.text,
+            currentCount = chat.size,
+            search = chatSearch,
+            onSearchChange = { chatSearch = it },
+            modelLabel = settings.model,
+            hostLabel = AiClient.normalizeBase(settings.baseUrl)
+                .substringAfter("://").substringBefore("/"),
+            onImport = {
+                importChatLauncher.launch(
+                    arrayOf("text/plain", "text/markdown",
+                        "application/json", "*/*"))
+            },
+            onRefresh = {
+                sessions = ChatStore.loadSessions(context)
+                snack("Chats refreshed")
+            },
+            onBrowser = goBrowser,
+            onSettings = goSettings,
+            onNewSession = { newChatSession() },
+            onOpenCurrent = { showChats = false },
+            onLoad = { session ->
+                ChatStore.archive(context, chat.toList())
+                chat.clear()
+                chat.addAll(session.messages)
+                sessions = ChatStore.loadSessions(context)
+                activity.visible = false
+                showChats = false
+            },
+            onDelete = { session ->
+                sessions = sessions.filter { it.id != session.id }
+                ChatStore.saveSessions(context, sessions)
+                snack("Session deleted")
+            },
+            onRename = { session, title ->
+                sessions = sessions.map {
+                    if (it.id == session.id) it.copy(title = title) else it
+                }
+                ChatStore.saveSessions(context, sessions)
+            },
+            onExport = { session ->
+                shareText(context, session.title,
+                    ChatStore.exportMarkdown(session.messages))
+            }
+        )
+    } else Column(modifier = Modifier.fillMaxSize().background(Bg).imePadding()) {
+        // Conversation header: back to Chats, session actions, model selector
         Column(
             modifier = Modifier.fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    sessions = ChatStore.loadSessions(context)
+                    showChats = true
+                }, enabled = !busy) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back to Chats", tint = TextMain)
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (chat.isEmpty()) "What shall we build?"
+                        if (chat.isEmpty()) "New session"
                         else "Agent session",
-                        fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                        color = TextMain, maxLines = 1,
+                        fontFamily = DisplayFont,
+                        fontSize = 26.sp, fontWeight = FontWeight.Medium,
+                        color = Teal, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -3991,6 +4704,7 @@ fun AiPane(
                 chat.addAll(session.messages)
                 sessions = ChatStore.loadSessions(context)
                 activity.visible = false
+                showChats = false
                 snack("Loaded \"${session.title}\"")
             },
             onDelete = { session ->
@@ -4028,6 +4742,9 @@ fun AiPane(
 @Composable
 fun SettingsPane(
     settings: AiSettings, onSaved: (AiSettings) -> Unit,
+    mcpServers: List<McpServer> = emptyList(),
+    onMcpServersChange: (List<McpServer>) -> Unit = {},
+    onKeyPoolChange: (List<ApiKeyEntry>) -> Unit = {},
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
     editorSettings: EditorSettings = EditorSettings(),
@@ -4035,22 +4752,69 @@ fun SettingsPane(
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
     val scope = rememberAppScope()
-    var baseUrl by remember(settings) { mutableStateOf(settings.baseUrl) }
-    var apiKey by remember(settings) { mutableStateOf(settings.apiKey) }
-    var model by remember(settings) { mutableStateOf(settings.model) }
-    var fallbackModel by remember(settings) { mutableStateOf(settings.fallbackModel) }
+    var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
+    var keyPool by remember(settings.apiKeys) {
+        mutableStateOf(settings.effectiveKeys())
+    }
+    var newKeyLabel by remember { mutableStateOf("") }
+    var newKeyValue by remember { mutableStateOf("") }
+    var showNewKey by remember { mutableStateOf(false) }
+    var model by remember(settings.model) { mutableStateOf(settings.model) }
+    var fallbackModel by remember(settings.fallbackModel) {
+        mutableStateOf(settings.fallbackModel)
+    }
     var pickTarget by remember { mutableStateOf("model") }
-    var temperature by remember(settings) { mutableStateOf(settings.temperature) }
-    var showKey by remember { mutableStateOf(false) }
+    var temperature by remember(settings.temperature) {
+        mutableStateOf(settings.temperature)
+    }
+    // MCP server form + per-server test results (tools shown after Test).
+    var mcpName by remember { mutableStateOf("") }
+    var mcpUrl by remember { mutableStateOf("") }
+    var mcpToken by remember { mutableStateOf("") }
+    var showMcpToken by remember { mutableStateOf(false) }
+    var mcpTools by remember { mutableStateOf<Map<String, List<McpTool>>>(emptyMap()) }
+    var mcpStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var mcpWorking by remember { mutableStateOf<Set<String>>(emptySet()) }
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
     var showModels by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
 
     fun current() = AiSettings(
-        baseUrl.trim(), apiKey.trim(), model.trim(), temperature,
-        fallbackModel = fallbackModel.trim()
+        baseUrl.trim(), keyPool.firstOrNull()?.key ?: "", model.trim(),
+        temperature,
+        fallbackModel = fallbackModel.trim(),
+        apiKeys = keyPool
     )
+
+    /** Pool edits persist immediately (encrypted), like appearance. */
+    fun updatePool(pool: List<ApiKeyEntry>) {
+        keyPool = pool
+        onKeyPoolChange(pool)
+    }
+
+    fun testMcpServer(server: McpServer) {
+        if (server.id in mcpWorking) return
+        mcpWorking = mcpWorking + server.id
+        mcpStatus = mcpStatus + (server.id to "Connecting\u2026")
+        scope.launch {
+            try {
+                val tools = withContext(Dispatchers.IO) {
+                    McpClient.testAndList(server)
+                }
+                mcpTools = mcpTools + (server.id to tools)
+                mcpStatus = mcpStatus + (server.id to
+                    "Connected \u2022 ${tools.size} tool(s) available")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mcpStatus = mcpStatus + (server.id to
+                    "Failed: " + (e.message ?: e.javaClass.simpleName))
+            } finally {
+                mcpWorking = mcpWorking - server.id
+            }
+        }
+    }
 
     fun fetchModels(testOnly: Boolean) {
         if (working) return
@@ -4058,11 +4822,25 @@ fun SettingsPane(
         status = if (testOnly) "Testing connection…" else "Fetching models…"
         scope.launch {
             try {
-                val list = withContext(Dispatchers.IO) { AiClient.fetchModels(current()) }
+                val (list, usedKey) = withContext(Dispatchers.IO) {
+                    AiClient.fetchModelsWithKey(
+                        current(),
+                        onPoolChanged = { pool ->
+                            // Persist cooldowns from the IO thread via
+                            // the same callback the UI uses.
+                            keyPool = pool
+                            onKeyPoolChange(pool)
+                        })
+                }
                 models = list
+                val keyNote = usedKey?.let { entry ->
+                    val idx = keyPool.indexOfFirst { it.id == entry.id }
+                    " with ${entry.displayLabel(if (idx >= 0) idx else 0)}" +
+                        " (${entry.masked()})"
+                } ?: ""
                 status = if (list.isEmpty())
-                    "Connected, but the provider returned no models. Type the model name manually."
-                else "Connected. ${list.size} model(s) available."
+                    "Connected$keyNote, but the provider returned no models. Type the model name manually."
+                else "Connected$keyNote. ${list.size} model(s) available."
                 if (!testOnly && list.isNotEmpty()) showModels = true
             } catch (e: CancellationException) {
                 throw e
@@ -4085,8 +4863,8 @@ fun SettingsPane(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Settings", fontSize = 24.sp, fontWeight = FontWeight.Bold,
-                color = TextMain)
+            Text("Settings", fontSize = 34.sp, fontFamily = DisplayFont,
+                fontWeight = FontWeight.Medium, color = Teal)
             Text("Appearance, editor and your AI provider — everything " +
                 "stays on this phone.",
                 fontSize = 13.sp, color = Muted)
@@ -4532,27 +5310,189 @@ fun SettingsPane(
                     Text("Will call: ${AiClient.normalizeBase(baseUrl)}/chat/completions",
                         fontSize = 12.sp, color = Teal, fontFamily = FontFamily.Monospace)
                 }
-                OutlinedTextField(
-                    value = apiKey, onValueChange = { apiKey = it },
-                    label = { Text("API key") },
-                    placeholder = { Text("sk-…") },
-                    supportingText = {
-                        Text("Stored encrypted on this phone only (Android Keystore). Never sent anywhere except your provider.")
-                    },
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None
-                        else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(
-                                if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                contentDescription = if (showKey) "Hide key" else "Show key"
+                HorizontalDivider(color = CardBorder)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Lock, contentDescription = null,
+                        tint = Teal, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("API keys (${keyPool.size})",
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Add several keys for this provider. When one " +
+                            "hits its limit, Aprax switches to the next " +
+                            "automatically and keeps working.",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    if (keyPool.any { it.cooldownUntil > 0 || it.flagged }) {
+                        TextButton(onClick = {
+                            updatePool(keyPool.map {
+                                it.copy(cooldownUntil = 0L, flagged = false,
+                                    lastError = "")
+                            })
+                            snack("All keys reset")
+                        }) { Text("Reset all") }
+                    }
+                }
+                if (keyPool.isEmpty()) {
+                    Text("No API key yet. Add one below (local providers " +
+                        "like Ollama usually need none).",
+                        fontSize = 13.sp, color = Amber)
+                }
+                keyPool.forEachIndexed { index, entry ->
+                    val now = System.currentTimeMillis()
+                    val cooling = entry.cooldownUntil > now
+                    val statusText = when {
+                        !entry.enabled -> "Disabled"
+                        cooling && entry.flagged ->
+                            "Needs attention \\u2022 retry in " +
+                                formatElapsed(entry.cooldownUntil - now)
+                        cooling -> "Cooling down \\u2022 " +
+                            formatElapsed(entry.cooldownUntil - now) + " left"
+                        else -> "Active"
+                    }
+                    val statusColor = when {
+                        !entry.enabled -> Muted
+                        cooling -> Amber
+                        else -> Teal
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Surface2)
+                            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(entry.displayLabel(index),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp, color = TextMain,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text(entry.masked(),
+                                    fontSize = 12.sp, color = Muted,
+                                    fontFamily = FontFamily.Monospace)
+                            }
+                            Box(
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .background(statusColor.copy(alpha = 0.14f))
+                                    .border(1.dp,
+                                        statusColor.copy(alpha = 0.45f),
+                                        RoundedCornerShape(50))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(statusText, fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = statusColor)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Switch(
+                                checked = entry.enabled,
+                                onCheckedChange = { on ->
+                                    updatePool(keyPool.map {
+                                        if (it.id == entry.id)
+                                            it.copy(enabled = on) else it
+                                    })
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Teal,
+                                    uncheckedThumbColor = Muted,
+                                    uncheckedTrackColor = Surface1
+                                )
                             )
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                        if (entry.lastError.isNotBlank()) {
+                            Text(entry.lastError, fontSize = 11.sp,
+                                color = RedSoft, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (entry.lastUsedAt > 0)
+                                    "Last used " + formatElapsed(
+                                        now - entry.lastUsedAt) + " ago"
+                                else "Never used yet",
+                                fontSize = 11.sp, color = Muted,
+                                modifier = Modifier.weight(1f))
+                            if (cooling || entry.flagged ||
+                                entry.lastError.isNotBlank()) {
+                                TextButton(onClick = {
+                                    updatePool(keyPool.map {
+                                        if (it.id == entry.id) it.copy(
+                                            cooldownUntil = 0L,
+                                            flagged = false, lastError = "")
+                                        else it
+                                    })
+                                }) {
+                                    Icon(Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reset", fontSize = 12.sp)
+                                }
+                            }
+                            IconButton(onClick = {
+                                updatePool(keyPool.filter { it.id != entry.id })
+                                snack("${entry.displayLabel(index)} removed")
+                            }) {
+                                Icon(Icons.Filled.Delete,
+                                    contentDescription =
+                                        "Remove ${entry.displayLabel(index)}",
+                                    tint = RedSoft,
+                                    modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = newKeyLabel, onValueChange = { newKeyLabel = it },
+                    label = { Text("Key label (optional)") },
+                    placeholder = { Text("e.g. Main, Backup, Work") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp)
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newKeyValue,
+                        onValueChange = { newKeyValue = it },
+                        label = { Text("New API key") },
+                        placeholder = { Text("sk-\\u2026") },
+                        supportingText = {
+                            Text("Stored encrypted on this phone only " +
+                                "(Android Keystore), shown masked.")
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showNewKey)
+                            VisualTransformation.None
+                            else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showNewKey = !showNewKey }) {
+                                Icon(
+                                    if (showNewKey) Icons.Filled.VisibilityOff
+                                    else Icons.Filled.Visibility,
+                                    contentDescription =
+                                        if (showNewKey) "Hide key" else "Show key"
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    GradientButton("Add key", Icons.Filled.Add,
+                        enabled = newKeyValue.isNotBlank(), compact = true) {
+                        val entry = ApiKeyEntry(
+                            label = newKeyLabel.trim(),
+                            key = newKeyValue.trim())
+                        updatePool(keyPool + entry)
+                        newKeyLabel = ""
+                        newKeyValue = ""
+                        showNewKey = false
+                        snack("Key added (${entry.masked()})")
+                    }
+                }
             }
         }
 
@@ -4627,6 +5567,217 @@ fun SettingsPane(
             }
         }
 
+        SectionLabel("MCP servers")
+        Text(
+            "Connect remote MCP (Model Context Protocol) servers over " +
+                "HTTP. Their tools are offered to your model during chat; " +
+                "each tool call shows live in the AI activity timeline. " +
+                "Local stdio servers are not supported on Android.",
+            color = Muted, fontSize = 13.sp
+        )
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface1),
+            shape = RoundedCornerShape(24.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconChip(Icons.Filled.Extension, Sky, size = 38)
+                    Spacer(Modifier.width(11.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("MCP servers (${mcpServers.size})",
+                            fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Only servers you add here are contacted.",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                }
+                if (mcpServers.isEmpty()) {
+                    Text("No MCP server yet. Add a remote HTTP MCP " +
+                        "endpoint below, then tap Test to see its tools.",
+                        fontSize = 13.sp, color = Muted)
+                }
+                mcpServers.forEach { server ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Surface2)
+                            .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(server.displayName(),
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp, color = TextMain,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                                Text(server.url, fontSize = 11.sp,
+                                    color = Muted, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontFamily = FontFamily.Monospace)
+                                if (server.authToken.isNotBlank()) {
+                                    Text("Auth token saved (••••)",
+                                        fontSize = 11.sp, color = Muted)
+                                }
+                            }
+                            Switch(
+                                checked = server.enabled,
+                                onCheckedChange = { on ->
+                                    onMcpServersChange(mcpServers.map {
+                                        if (it.id == server.id)
+                                            it.copy(enabled = on) else it
+                                    })
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = Teal,
+                                    uncheckedThumbColor = Muted,
+                                    uncheckedTrackColor = Surface1
+                                )
+                            )
+                        }
+                        mcpStatus[server.id]?.let { st ->
+                            Text(st, fontSize = 12.sp,
+                                color = if (st.startsWith("Failed"))
+                                    RedSoft else Teal)
+                        }
+                        mcpTools[server.id]?.let { tools ->
+                            if (tools.isEmpty()) {
+                                Text("Server connected but exposes no tools.",
+                                    fontSize = 12.sp, color = Muted)
+                            } else {
+                                Column(
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(5.dp)
+                                ) {
+                                    tools.take(30).forEach { tool ->
+                                        Column {
+                                            Text(tool.name, fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextMain,
+                                                fontFamily = FontFamily.Monospace)
+                                            if (tool.description.isNotBlank()) {
+                                                Text(tool.description,
+                                                    fontSize = 11.sp,
+                                                    color = Muted,
+                                                    maxLines = 2,
+                                                    overflow =
+                                                        TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                    if (tools.size > 30) {
+                                        Text("\\u2026and ${tools.size - 30} more",
+                                            fontSize = 11.sp, color = Muted)
+                                    }
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { testMcpServer(server) },
+                                enabled = server.id !in mcpWorking,
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                if (server.id in mcpWorking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        color = Teal, strokeWidth = 2.dp)
+                                    Spacer(Modifier.width(7.dp))
+                                } else {
+                                    Icon(Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                Text("Test connection", fontSize = 13.sp)
+                            }
+                            Spacer(Modifier.weight(1f))
+                            IconButton(onClick = {
+                                onMcpServersChange(
+                                    mcpServers.filter { it.id != server.id })
+                                mcpTools = mcpTools - server.id
+                                mcpStatus = mcpStatus - server.id
+                                snack("${server.displayName()} removed")
+                            }) {
+                                Icon(Icons.Filled.Delete,
+                                    contentDescription =
+                                        "Remove ${server.displayName()}",
+                                    tint = RedSoft,
+                                    modifier = Modifier.size(19.dp))
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = CardBorder)
+                Text("Add a server", fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold, color = Muted)
+                OutlinedTextField(
+                    value = mcpName, onValueChange = { mcpName = it },
+                    label = { Text("Name (optional)") },
+                    placeholder = { Text("e.g. Docs search") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                OutlinedTextField(
+                    value = mcpUrl, onValueChange = { mcpUrl = it },
+                    label = { Text("MCP server URL (HTTP)") },
+                    placeholder = { Text("https://example.com/mcp") },
+                    supportingText = {
+                        Text("Streamable HTTP endpoint. stdio/local " +
+                            "servers cannot run on Android.")
+                    },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp)
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = mcpToken, onValueChange = { mcpToken = it },
+                        label = { Text("Auth token (optional)") },
+                        placeholder = { Text("Bearer token or Header: value") },
+                        supportingText = {
+                            Text("Stored encrypted; sent only to this server.")
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showMcpToken)
+                            VisualTransformation.None
+                            else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                showMcpToken = !showMcpToken
+                            }) {
+                                Icon(
+                                    if (showMcpToken) Icons.Filled.VisibilityOff
+                                    else Icons.Filled.Visibility,
+                                    contentDescription =
+                                        if (showMcpToken) "Hide token"
+                                        else "Show token"
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    GradientButton("Add server", Icons.Filled.Add,
+                        enabled = mcpUrl.isNotBlank(), compact = true) {
+                        val server = McpServer(
+                            name = mcpName.trim(), url = mcpUrl.trim(),
+                            authToken = mcpToken.trim())
+                        onMcpServersChange(mcpServers + server)
+                        mcpName = ""; mcpUrl = ""; mcpToken = ""
+                        showMcpToken = false
+                        snack("MCP server added \\u2014 tap Test connection")
+                    }
+                }
+            }
+        }
+
         status?.let {
             Card(colors = CardDefaults.cardColors(containerColor = Surface2),
                 shape = RoundedCornerShape(16.dp),
@@ -4674,7 +5825,7 @@ fun SettingsPane(
                     IconChip(Icons.Filled.AutoAwesome, Teal, size = 42)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Aprax Code 1.5", fontWeight = FontWeight.Bold,
+                        Text("Aprax Code 1.6", fontWeight = FontWeight.Bold,
                             fontSize = 16.sp)
                         Text("Agent-first coding on your phone. " +
                             "Bring your own provider.",
@@ -4689,7 +5840,7 @@ fun SettingsPane(
                     Text("Privacy", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
                 Text(
-                    "• Your API key stays on this device, encrypted.\n" +
+                    "• Your API keys and MCP tokens stay on this device, encrypted.\n" +
                         "• Code is sent only to the provider above, only when you ask the AI.\n" +
                         "• Folder access uses Android's picker — the app has no broad storage permission.",
                     color = Muted, fontSize = 13.sp
