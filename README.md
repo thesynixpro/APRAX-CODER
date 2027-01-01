@@ -1,75 +1,128 @@
-# APRAX CODER
+# Aprax Code
 
-Android mobile coding workspace built with Kotlin and Jetpack Compose.
+A native Android code editor by **Aprax** (Shanto), built with **Kotlin +
+Jetpack Compose (Material 3)**.
 
-- Application ID: `com.aprax.coder`
-- APK filename: `apraxcoder.apk`
-- Minimum Android: API 26
-- JDK: 17
-- Android compile SDK: 35
+Pick **any folder on your phone**, browse and edit the code inside it, and
+use your **own custom OpenAI-compatible AI provider** to explain, fix and
+generate code — right from your phone.
 
-## Current implemented functionality
+## Download
 
-- Compose dark-themed dashboard and navigation.
-- SAF workspace folder selection with persisted read/write access.
-- Safe relative-path file reads/writes, directory creation and bounded tree listing.
-- Basic source editor with load/save.
-- HTML preview of current editor content in an isolated WebView (no file/content access).
-- OpenAI-compatible chat completions client with project file-list context.
-- API key encryption using AES-GCM and Android Keystore.
-- Room database for recent workspaces.
-- Optional explicit Termux RUN_COMMAND dispatch after user confirmation.
-- GitHub Actions debug APK build and tag-based Release upload.
+Every push to `main` builds the app with GitHub Actions and publishes it to
+the **latest GitHub Release**:
 
-## Important scope notes
+1. Open this repository's **Releases** page.
+2. Open the release marked **Latest**.
+3. Download **`ApraxCode.apk`** and install it.
 
-This is a functional first release foundation, not yet a full autonomous IDE matching every requested advanced feature. The AI screen currently sends project context and returns coding guidance; it does **not** autonomously invoke file tools or run builds. The editor is a functional text editor but does not yet embed CodeMirror syntax highlighting. Preview currently renders the editor's current HTML string; linked project assets and full local-site serving are not implemented. Termux dispatch is one-way and does not capture terminal output. Git clone/push, native language runtimes, and Android Gradle builds are not implemented in this release.
+The APK is debug-signed so it can be sideloaded directly. Android may ask
+you to allow installation from your browser or files app the first time.
 
-These limitations are disclosed in the UI/docs rather than represented as completed features.
+**Compatibility:** Android 7.0 (API 24) and newer. The app is pure Kotlin
+with no native libraries and no Google Play Services dependency, so the
+same APK installs on 32-bit and 64-bit ARM phones and on x86 devices.
 
-## Build with GitHub Actions (phone-friendly)
+## Features
 
-1. Push to the `main` branch.
-2. Open the repository's **Actions** tab and wait for **Android Build** to complete.
-3. Download `apraxcoder` from the workflow Artifacts section.
-4. To create a GitHub Release, create and push a tag such as `v1.0.0`; the workflow attaches `apraxcoder.apk` to the release.
+- **Any folder, via Android's folder picker (Storage Access Framework).**
+  No broad storage permission. The app remembers your last folder and
+  re-asks politely if access is revoked or the folder moves.
+- **File browser** with breadcrumb navigation, file-type vector icons,
+  create file/folder, rename, and delete (with confirmation).
+- **Code editor** with tabs for multiple open files, line numbers,
+  monospace font, syntax highlighting (keywords, strings, comments,
+  numbers, types), unsaved-changes indicator, and save back to the exact
+  file you opened. Large files (over 2 MB) and binary files are refused
+  with a clear message instead of freezing the phone; highlighting turns
+  itself off for very large files to keep typing smooth on low-end devices.
+- **AI assistant** using your own provider:
+  - Quick actions: **Explain code**, **Fix / improve**, **Add comments**,
+    **Generate code**.
+  - Optionally includes the current file (name, language and content) as
+    context.
+  - If the reply contains a code block, one tap to **Apply to editor**
+    (with confirmation), **Insert at cursor**, or **Copy code**.
+- **Dark developer UI**, vector icons only, lightweight animations that
+  respect the system "remove animations" setting, and a responsive layout:
+  bottom navigation on phones, side-by-side files + editor on tablets,
+  foldables and landscape.
 
-The workflow uses Gradle 8.11.1, JDK 17 and Android SDK setup. It builds an unsigned debug APK; no signing secrets are needed.
+## Set up your AI provider
 
-## AI provider setup
+Open the app → **Settings** and enter:
 
-Open Settings and enter:
-- Base URL, e.g. `https://api.openai.com/v1`
-- Model ID supported by your provider
-- API key
+| Field | Example |
+| --- | --- |
+| Base URL | `https://api.openai.com/v1` |
+| API key | your provider key |
+| Model | `gpt-4o-mini` (or tap **Fetch models** to pick from the list) |
+| Temperature | 0 = precise, 2 = creative (default 0.7) |
 
-The API key is encrypted with an AES-GCM key held in Android Keystore. The current client uses the OpenAI-compatible `/chat/completions` schema. Gemini and Anthropic require provider-specific adapters unless you use a compatible gateway such as OpenRouter.
+Base URL rules — all of these work:
 
-Never commit API keys or put them in source code.
+- `https://api.openai.com` → the app adds `/v1` automatically.
+- `https://api.openai.com/v1` → used as-is.
+- `https://your-host/custom/path` → custom path kept as-is.
+- `https://your-host/v1/chat/completions` → the suffix is stripped.
 
-## Workspace and permissions
+Any OpenAI-compatible endpoint should work: OpenAI, OpenRouter, Groq,
+Together, DeepSeek, or a local **Ollama / LM Studio** server, e.g.
+`http://192.168.1.10:11434/v1` (cleartext HTTP is allowed for local
+providers). Use **Test connection** to verify before chatting.
 
-Use the folder icon to select a workspace through Android's Storage Access Framework. Grant access to a project folder. The app does not request broad storage permissions. Files are addressed relative to the selected tree URI and reject `..`, absolute paths and colon-containing path segments.
+The app calls `POST {base}/chat/completions` (non-streaming) and
+`GET {base}/models`, with `Authorization: Bearer <your key>`.
 
-## Termux integration
+## Privacy
 
-Install Termux from a trusted source and enable its documented external-app command feature (`allow-external-apps=true`) if required by your Termux build. The app displays a confirmation dialog before dispatching a command through the explicit `com.termux.RUN_COMMAND` service intent. This basic bridge does not capture stdout/stderr or manage long-running process state. Do not send untrusted commands.
+- Your **API key stays on your phone**, encrypted with an AES/GCM key held
+  in the Android Keystore. It is only ever sent to the provider you
+  configured.
+- Your **code is only sent to your own provider, only when you ask the
+  AI** (and only the current file, if that toggle is on).
+- Folder access uses Android's picker — the app has **no storage
+  permission** and can only touch the folder you chose. Its only
+  permissions are Internet / network state, for talking to your provider.
 
-The app remains usable without Termux.
+## How the build & release works
 
-## Android builds
+`.github/workflows/build.yml` runs on every push to `main` (and on manual
+dispatch / `v*` tags):
 
-Building APKs from inside the phone requires a compatible JDK, Android SDK, Gradle, enough storage/RAM and a runtime backend. This release does not pretend to build Android projects locally. Use GitHub Actions or Android Studio.
+1. Checks out the source on `ubuntu-latest`.
+2. Installs Temurin JDK 17 and Gradle 8.9
+   (`gradle/actions/setup-gradle`, so no binary wrapper jar is committed).
+3. Runs `gradle assembleDebug`.
+4. Renames the output to `ApraxCode.apk`, uploads it as a workflow
+   artifact, and publishes a new GitHub Release
+   (`v1.0.<run number>`, marked **latest**) with the APK attached.
 
-## Security
+## Build it yourself
 
-- API keys encrypted using Android Keystore AES-GCM.
-- HTTPS required for provider endpoints.
-- No broad storage permission.
-- Preview WebView disables file and content access.
-- AI currently provides suggestions only; no silent model-directed file writes or shell execution.
-- Debug APK is unsigned. For public production distribution, configure a signing workflow and protect keystore secrets.
+**Android Studio:** open this folder, let it sync (JDK 17), then Run, or
+Build → Build APK(s). Android Studio will generate `local.properties` and
+the Gradle wrapper for you.
 
-## License
+**Command line** (with JDK 17 and the Android SDK installed):
 
-MIT. See `LICENSE`.
+```bash
+gradle assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+A release build type is also configured (minified, resource-shrunk,
+signed with the debug key for sideloading). For Play Store distribution,
+replace the signing config with your own release keystore.
+
+## Tech
+
+- Kotlin 2.0.20, Jetpack Compose (BOM 2024.09.00), Material 3
+- Android Gradle Plugin 8.5.2, Gradle 8.9, compile/target SDK 35, min SDK 24
+- Networking: built-in `HttpURLConnection` + `org.json` (no extra HTTP
+  library), coroutines for background work
+- Package: `cyou.shanto.apraxcode`
+
+## Contact
+
+Aprax — my@shanto.cyou
