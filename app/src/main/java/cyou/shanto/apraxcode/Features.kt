@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -36,17 +37,24 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -738,6 +746,7 @@ fun BrowserPane() {
     var canForward by remember { mutableStateOf(false) }
     var desktopMode by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<WebView?>(null) }
 
     fun syncNav(view: WebView?) {
@@ -756,38 +765,29 @@ fun BrowserPane() {
     }
 
     Column(modifier = Modifier.fillMaxSize().background(colors.background)) {
+        // Pill address bar (site icon + host + reload inside one capsule),
+        // with navigation moved to a bottom toolbar — minimal chrome so
+        // the page itself gets the space.
         Row(
             modifier = Modifier.fillMaxWidth()
-                .background(colors.surface)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(50))
+                .background(colors.surfaceVariant)
+                .border(1.dp, colors.outline.copy(alpha = 0.5f),
+                    RoundedCornerShape(50))
+                .padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { webView?.goBack() }, enabled = canBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = if (canBack) colors.onSurface
-                    else colors.onSurfaceVariant.copy(alpha = 0.4f)
-                )
-            }
-            IconButton(onClick = { webView?.goForward() }, enabled = canForward) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "Forward",
-                    tint = if (canForward) colors.onSurface
-                    else colors.onSurfaceVariant.copy(alpha = 0.4f)
-                )
-            }
-            IconButton(
-                onClick = {
-                    if (loading) webView?.stopLoading() else webView?.reload()
-                },
-                enabled = started
+            Box(
+                modifier = Modifier.size(36.dp).clip(CircleShape)
+                    .background(colors.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    if (loading) Icons.Filled.Stop else Icons.Filled.Refresh,
-                    contentDescription = if (loading) "Stop loading" else "Reload",
-                    tint = colors.onSurface
+                    if (address.startsWith("https://")) Icons.Filled.Lock
+                    else Icons.Filled.Public,
+                    contentDescription = null, tint = colors.primary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
             OutlinedTextField(
@@ -797,61 +797,51 @@ fun BrowserPane() {
                 singleLine = true,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(50),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                    focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent
+                ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = {
                     started = true
                     webView?.loadUrl(normalizeBrowserInput(address))
                 })
             )
-            IconButton(onClick = {
-                started = true
-                webView?.loadUrl(normalizeBrowserInput(address))
-            }) {
+            IconButton(
+                onClick = {
+                    if (loading) webView?.stopLoading()
+                    else if (started) webView?.reload()
+                    else {
+                        started = true
+                        webView?.loadUrl(normalizeBrowserInput(address))
+                    }
+                }
+            ) {
                 Icon(
-                    Icons.Filled.Public, contentDescription = "Go",
-                    tint = colors.primary
+                    if (loading) Icons.Filled.Stop else Icons.Filled.Refresh,
+                    contentDescription = if (loading) "Stop loading" else "Reload",
+                    tint = colors.onSurface
                 )
             }
         }
         if (loading) {
             LinearProgressIndicator(
                 progress = { (progress.coerceIn(0, 100)) / 100f },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(2.dp),
                 color = colors.primary,
                 trackColor = colors.surfaceVariant
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth()
-                .background(colors.surface)
-                .padding(horizontal = 14.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        if (pageTitle.isNotBlank()) {
             Text(
-                pageTitle.ifBlank { "Browser" },
-                fontSize = 12.sp, color = colors.onSurfaceVariant,
+                pageTitle, fontSize = 12.sp, color = colors.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text("Desktop", fontSize = 12.sp, color = colors.onSurfaceVariant)
-            Spacer(Modifier.width(6.dp))
-            Switch(
-                checked = desktopMode,
-                onCheckedChange = { desktop ->
-                    desktopMode = desktop
-                    webView?.let { view ->
-                        view.settings.userAgentString = if (desktop) {
-                            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
-                                "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
-                        } else {
-                            null
-                        }
-                        if (started) view.reload()
-                    }
-                }
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp)
             )
         }
-        HorizontalDivider(color = colors.outline)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 factory = { ctx ->
@@ -1005,5 +995,90 @@ fun BrowserPane() {
                 }
             }
         }
+        HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .background(colors.surface)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = { webView?.goBack() }, enabled = canBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = if (canBack) colors.onSurface
+                    else colors.onSurfaceVariant.copy(alpha = 0.35f)
+                )
+            }
+            IconButton(onClick = { webView?.goForward() }, enabled = canForward) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Forward",
+                    tint = if (canForward) colors.onSurface
+                    else colors.onSurfaceVariant.copy(alpha = 0.35f)
+                )
+            }
+            IconButton(onClick = {
+                started = false
+                address = ""
+                pageTitle = ""
+                webView?.loadUrl("about:blank")
+            }) {
+                Icon(Icons.Filled.Home, contentDescription = "Browser home",
+                    tint = colors.onSurface)
+            }
+            Box(
+                modifier = Modifier.size(30.dp)
+                    .border(2.dp, colors.onSurface, RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("1", fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    color = colors.onSurface)
+            }
+            Box {
+                IconButton(onClick = { showMenu = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Browser menu",
+                        tint = colors.onSurface)
+                }
+                DropdownMenu(expanded = showMenu,
+                    onDismissRequest = { showMenu = false }) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(if (desktopMode) "Desktop site: on"
+                                else "Desktop site: off")
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Laptop, contentDescription = null)
+                        },
+                        onClick = {
+                            showMenu = false
+                            desktopMode = !desktopMode
+                            webView?.let { view ->
+                                view.settings.userAgentString = if (desktopMode) {
+                                    "Mozilla/5.0 (X11; Linux x86_64) " +
+                                        "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                                        "Chrome/126.0 Safari/537.36"
+                                } else {
+                                    null
+                                }
+                                if (started) view.reload()
+                            }
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Reload") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                        },
+                        onClick = {
+                            showMenu = false
+                            if (started) webView?.reload()
+                        }
+                    )
+                }
+            }
+        }
+
     }
 }

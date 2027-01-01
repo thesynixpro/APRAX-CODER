@@ -1107,11 +1107,6 @@ fun AppRoot() {
                                 onMcpServersChange = {
                                     mcpServers = it; store.saveMcpServers(it)
                                 },
-                            onSettingsChanged = { settings = it; store.save(it) },
-                            mcpServers = mcpServers,
-                            onMcpServersChange = {
-                                mcpServers = it; store.saveMcpServers(it)
-                            },
                                 appearance = appearance,
                                 onAppearanceChange = { updateAppearance(it) },
                                 editorSettings = editorSettings,
