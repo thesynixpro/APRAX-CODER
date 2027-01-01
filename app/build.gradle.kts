@@ -49,8 +49,8 @@ android {
         // Services: one universal APK for 32/64-bit ARM and x86 devices.
         minSdk = 24
         targetSdk = 35
-        versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 10
-        versionName = if (ciRunNumber != null) "1.9.$ciRunNumber" else "1.9"
+        versionCode = if (ciRunNumber != null) 1000 + ciRunNumber else 11
+        versionName = if (ciRunNumber != null) "1.10.$ciRunNumber" else "1.10"
     }
 
     buildTypes {

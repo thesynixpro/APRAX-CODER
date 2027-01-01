@@ -3,10 +3,7 @@ package cyou.shanto.apraxcode
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,6 +44,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -60,7 +58,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,7 +78,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -737,61 +734,62 @@ fun ChatHistoryDialog(
 
 // ------------------------------------------------------------------ Browser
 
-private fun normalizeBrowserInput(raw: String): String {
-    val input = raw.trim()
-    if (input.isEmpty()) return "about:blank"
-    if (input.startsWith("http://") || input.startsWith("https://") ||
-        input.startsWith("about:")
-    ) return input
-    val looksLikeHost = !input.contains(' ') &&
-        (input.contains('.') || input.startsWith("localhost"))
-    return if (looksLikeHost) {
-        if (input.startsWith("localhost") || input.startsWith("127."))
-            "http://$input" else "https://$input"
-    } else {
-        "https://duckduckgo.com/?q=" + URLEncoder.encode(input, "UTF-8")
-    }
-}
-
 /**
- * In-app browser: address/search bar, back/forward/reload/stop, page
- * title, loading progress and an optional desktop user-agent. JavaScript
- * and DOM storage are on; the WebView is destroyed when leaving the tab.
+ * In-app browser driven by the shared [BrowserController]: the same
+ * WebView session serves the user and the AI agent tools, retained
+ * across tab switches. Address bar/title/progress reflect AI-driven
+ * navigation too; while the AI browses, a banner offers Stop and a
+ * way back to chat.
  */
 @Composable
-fun BrowserPane() {
+fun BrowserPane(
+    controller: BrowserController,
+    onBackToChat: () -> Unit = {},
+    onStopAi: () -> Unit = {}
+) {
     // Palette getters (not MaterialTheme.colorScheme): the scheme snapshot
     // could lag theme changes and rendered the empty state black on cream.
     val bgC = Bg; val surfC = Surface1; val surf2C = Surface2
     val borderC = CardBorder; val accentC = Teal; val textC = TextMain
     val mutedC = Muted
-    var address by remember { mutableStateOf("") }
-    var pageTitle by remember { mutableStateOf("") }
-    var progress by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var canBack by remember { mutableStateOf(false) }
-    var canForward by remember { mutableStateOf(false) }
-    var desktopMode by remember { mutableStateOf(false) }
-    var started by remember { mutableStateOf(false) }
+    var addressInput by remember { mutableStateOf(controller.address) }
     var showMenu by remember { mutableStateOf(false) }
-    var webView by remember { mutableStateOf<WebView?>(null) }
 
-    fun syncNav(view: WebView?) {
-        canBack = view?.canGoBack() == true
-        canForward = view?.canGoForward() == true
-    }
-
-    BackHandler(enabled = canBack) { webView?.goBack() }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webView?.stopLoading()
-            webView?.destroy()
-            webView = null
+    // Reflect AI-driven (or link-driven) navigation in the address bar.
+    LaunchedEffect(controller.address) {
+        if (controller.address.isNotBlank()) {
+            addressInput = controller.address
         }
     }
 
+    BackHandler(enabled = controller.canBack) { controller.goBack() }
+
     Column(modifier = Modifier.fillMaxSize().background(bgC).imePadding()) {
+        if (controller.aiBrowsing) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(accentC.copy(alpha = 0.14f))
+                    .border(1.dp, accentC.copy(alpha = 0.4f),
+                        RoundedCornerShape(50))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = accentC, strokeWidth = 2.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "AI is browsing",
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    color = textC, modifier = Modifier.weight(1f))
+                TextButton(onClick = onStopAi) { Text("Stop") }
+                TextButton(onClick = onBackToChat) {
+                    Text("Back to chat")
+                }
+            }
+        }
         // Pill address bar (site icon + host + reload inside one capsule),
         // with navigation moved to a bottom toolbar — minimal chrome so
         // the page itself gets the space.
@@ -811,15 +809,15 @@ fun BrowserPane() {
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    if (address.startsWith("https://")) Icons.Filled.Lock
+                    if (addressInput.startsWith("https://")) Icons.Filled.Lock
                     else Icons.Filled.Public,
                     contentDescription = null, tint = accentC,
                     modifier = Modifier.size(18.dp)
                 )
             }
             OutlinedTextField(
-                value = address,
-                onValueChange = { address = it },
+                value = addressInput,
+                onValueChange = { addressInput = it },
                 placeholder = { Text("Search or type a URL", color = mutedC) },
                 textStyle = androidx.compose.ui.text.TextStyle(color = textC, fontSize = 15.sp),
                 singleLine = true,
@@ -833,38 +831,46 @@ fun BrowserPane() {
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = {
-                    started = true
-                    webView?.loadUrl(normalizeBrowserInput(address))
+                    controller.navigate(addressInput)
                 })
             )
             IconButton(
                 onClick = {
-                    if (loading) webView?.stopLoading()
-                    else if (started) webView?.reload()
-                    else {
-                        started = true
-                        webView?.loadUrl(normalizeBrowserInput(address))
-                    }
+                    if (controller.loading) controller.stopLoading()
+                    else if (controller.started) controller.reload()
+                    else controller.navigate(addressInput)
                 }
             ) {
                 Icon(
-                    if (loading) Icons.Filled.Stop else Icons.Filled.Refresh,
-                    contentDescription = if (loading) "Stop loading" else "Reload",
+                    if (controller.loading) Icons.Filled.Stop
+                    else Icons.Filled.Refresh,
+                    contentDescription = if (controller.loading)
+                        "Stop loading" else "Reload",
                     tint = textC
                 )
             }
         }
-        if (loading) {
+        if (controller.loading) {
             LinearProgressIndicator(
-                progress = { (progress.coerceIn(0, 100)) / 100f },
+                progress = {
+                    (controller.progress.coerceIn(0, 100)) / 100f
+                },
                 modifier = Modifier.fillMaxWidth().height(2.dp),
                 color = accentC,
                 trackColor = surf2C
             )
         }
-        if (pageTitle.isNotBlank()) {
+        if (controller.pageTitle.isNotBlank()) {
             Text(
-                pageTitle, fontSize = 12.sp, color = mutedC,
+                controller.pageTitle, fontSize = 12.sp, color = mutedC,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 2.dp)
+            )
+        }
+        controller.downloadNote?.let { note ->
+            Text(
+                note, fontSize = 12.sp, color = accentC,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 2.dp)
@@ -872,80 +878,10 @@ fun BrowserPane() {
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.loadWithOverviewMode = true
-                        settings.useWideViewPort = true
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val url = request?.url?.toString() ?: return false
-                                return if (url.startsWith("http://") ||
-                                    url.startsWith("https://") ||
-                                    url.startsWith("about:")
-                                ) {
-                                    false
-                                } else {
-                                    // Hand tel:/mailto:/intent: links to the system.
-                                    try {
-                                        ctx.startActivity(
-                                            Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        )
-                                    } catch (e: Exception) { /* no handler */ }
-                                    true
-                                }
-                            }
-
-                            override fun onPageStarted(
-                                view: WebView?, url: String?,
-                                favicon: android.graphics.Bitmap?
-                            ) {
-                                loading = true
-                                if (url != null && url != "about:blank") address = url
-                                syncNav(view)
-                            }
-
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                loading = false
-                                progress = 100
-                                if (url != null && url != "about:blank") address = url
-                                pageTitle = view?.title ?: pageTitle
-                                syncNav(view)
-                            }
-
-                            override fun doUpdateVisitedHistory(
-                                view: WebView?, url: String?, isReload: Boolean
-                            ) {
-                                syncNav(view)
-                            }
-                        }
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(
-                                view: WebView?, newProgress: Int
-                            ) {
-                                progress = newProgress
-                                loading = newProgress < 100
-                            }
-
-                            override fun onReceivedTitle(
-                                view: WebView?, title: String?
-                            ) {
-                                if (!title.isNullOrBlank()) pageTitle = title
-                            }
-                        }
-                        webView = this
-                    }
-                },
+                factory = { ctx -> controller.ensure(ctx) },
                 modifier = Modifier.fillMaxSize()
             )
-            if (!started) {
+            if (!controller.started) {
                 Column(
                     modifier = Modifier.fillMaxSize().background(bgC).padding(28.dp),
                     verticalArrangement = Arrangement.Center,
@@ -975,7 +911,8 @@ fun BrowserPane() {
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Type a URL or a search above — for example " +
-                            "developer.mozilla.org or \"kotlin coroutines guide\".",
+                            "developer.mozilla.org or \"kotlin coroutines guide\". " +
+                            "The AI can also open and read pages here for you.",
                         fontSize = 14.sp, color = mutedC
                     )
                     Spacer(Modifier.height(22.dp))
@@ -1000,9 +937,8 @@ fun BrowserPane() {
                                     .border(1.dp, borderC,
                                         RoundedCornerShape(20.dp))
                                     .clickable {
-                                        address = site
-                                        started = true
-                                        webView?.loadUrl(normalizeBrowserInput(site))
+                                        addressInput = site
+                                        controller.navigate(site)
                                     }
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1032,27 +968,31 @@ fun BrowserPane() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { webView?.goBack() }, enabled = canBack) {
+            IconButton(
+                onClick = { controller.goBack() },
+                enabled = controller.canBack
+            ) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = if (canBack) textC
+                    tint = if (controller.canBack) textC
                     else mutedC.copy(alpha = 0.35f)
                 )
             }
-            IconButton(onClick = { webView?.goForward() }, enabled = canForward) {
+            IconButton(
+                onClick = { controller.goForward() },
+                enabled = controller.canForward
+            ) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = "Forward",
-                    tint = if (canForward) textC
+                    tint = if (controller.canForward) textC
                     else mutedC.copy(alpha = 0.35f)
                 )
             }
             IconButton(onClick = {
-                started = false
-                address = ""
-                pageTitle = ""
-                webView?.loadUrl("about:blank")
+                addressInput = ""
+                controller.goHome()
             }) {
                 Icon(Icons.Filled.Home, contentDescription = "Browser home",
                     tint = textC)
@@ -1074,25 +1014,16 @@ fun BrowserPane() {
                     onDismissRequest = { showMenu = false }) {
                     DropdownMenuItem(
                         text = {
-                            Text(if (desktopMode) "Desktop site: on"
-                                else "Desktop site: off")
+                            Text(if (controller.desktopMode)
+                                "Desktop site: on" else "Desktop site: off")
                         },
                         leadingIcon = {
                             Icon(Icons.Filled.Laptop, contentDescription = null)
                         },
                         onClick = {
                             showMenu = false
-                            desktopMode = !desktopMode
-                            webView?.let { view ->
-                                view.settings.userAgentString = if (desktopMode) {
-                                    "Mozilla/5.0 (X11; Linux x86_64) " +
-                                        "AppleWebKit/537.36 (KHTML, like Gecko) " +
-                                        "Chrome/126.0 Safari/537.36"
-                                } else {
-                                    null
-                                }
-                                if (started) view.reload()
-                            }
+                            controller.applyDesktopMode(
+                                !controller.desktopMode)
                         }
                     )
                     DropdownMenuItem(
@@ -1102,12 +1033,11 @@ fun BrowserPane() {
                         },
                         onClick = {
                             showMenu = false
-                            if (started) webView?.reload()
+                            controller.reload()
                         }
                     )
                 }
             }
         }
-
     }
 }

@@ -774,6 +774,12 @@ fun AppRoot() {
     }
     var aiBusy by remember { mutableStateOf(false) }
     val aiActivity = remember { AiActivityState() }
+    // One shared browser session for the user UI and the AI tools;
+    // retained across tab switches, destroyed with the activity.
+    val browserController = remember { BrowserController() }
+    DisposableEffect(Unit) {
+        onDispose { browserController.destroy() }
+    }
     var mcpServers by remember { mutableStateOf(store.loadMcpServers()) }
 
     var dialogMessage by remember { mutableStateOf<String?>(null) }
@@ -1162,6 +1168,14 @@ fun AppRoot() {
                                 editorSettings = it; store.saveEditorSettings(it)
                             },
                             chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
+                            browserController = browserController,
+                            onAiBrowsing = { screen = Screen.Browser },
+                            onBackToChat = { screen = Screen.Ai },
+                            onStopAi = {
+                                aiActivity.call?.cancel()
+                                browserController.stopLoading()
+                                aiActivity.job?.cancel()
+                            },
                             rootUri = rootUri,
                             onAgentFilesChanged = { onAgentFilesChanged(it) },
                             onOpenAgentNote = { openAgentNote(it) },
@@ -1249,6 +1263,14 @@ fun AppRoot() {
                                     editorSettings = it; store.saveEditorSettings(it)
                                 },
                                 chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
+                                browserController = browserController,
+                                onAiBrowsing = { screen = Screen.Browser },
+                                onBackToChat = { screen = Screen.Ai },
+                                onStopAi = {
+                                    aiActivity.call?.cancel()
+                                    browserController.stopLoading()
+                                    aiActivity.job?.cancel()
+                                },
                             rootUri = rootUri,
                                 onAgentFilesChanged = { onAgentFilesChanged(it) },
                                 onOpenAgentNote = { openAgentNote(it) },
@@ -1302,6 +1324,10 @@ fun ContentPane(
     onEditorSettingsChange: (EditorSettings) -> Unit = {},
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
     aiActivity: AiActivityState, rootUri: Uri? = null,
+    browserController: BrowserController,
+    onAiBrowsing: () -> Unit = {},
+    onBackToChat: () -> Unit = {},
+    onStopAi: () -> Unit = {},
     onAgentFilesChanged: (List<AgentNote>) -> Unit = {},
     onOpenAgentNote: (AgentNote) -> Unit = {},
     goSettings: () -> Unit, goFiles: () -> Unit,
@@ -1323,7 +1349,11 @@ fun ContentPane(
                 rootUri = rootUri, editorSettings = editorSettings,
                 snack = snack
             )
-            Screen.Browser -> BrowserPane()
+            Screen.Browser -> BrowserPane(
+                controller = browserController,
+                onBackToChat = onBackToChat,
+                onStopAi = onStopAi
+            )
             Screen.Ai -> AiPane(
                 settings = settings, tab = tabs.getOrNull(activeTab),
                 chat = chat, busy = aiBusy, onBusy = onAiBusy,
@@ -1336,6 +1366,8 @@ fun ContentPane(
                 customCommands = customCommands,
                 projectCommands = projectCommands,
                 rootName = rootName, rootUri = rootUri,
+                browserController = browserController,
+                onAiBrowsing = onAiBrowsing,
                 onAgentFilesChanged = onAgentFilesChanged,
                 onOpenAgentNote = onOpenAgentNote,
                 onPickProjectFolder = onPickProjectFolder,
@@ -3814,6 +3846,8 @@ fun AiPane(
     projectCommands: List<CustomCommand> = emptyList(),
     rootName: String = "Folder",
     rootUri: Uri? = null,
+    browserController: BrowserController,
+    onAiBrowsing: () -> Unit = {},
     onAgentFilesChanged: (List<AgentNote>) -> Unit = {},
     onOpenAgentNote: (AgentNote) -> Unit = {},
     onPickProjectFolder: () -> Unit = {},
@@ -4040,7 +4074,7 @@ fun AiPane(
                         append("```\n").append(capped).append("\n```")
                     }
                 }
-                val system = AGENT_SYSTEM_PROMPT +
+                val system = AGENT_SYSTEM_PROMPT + BROWSER_SYSTEM_PROMPT +
                     " Project folder: $rootName." +
                     if (rootUri == null)
                         " No project folder is selected yet, so file " +
@@ -4059,6 +4093,7 @@ fun AiPane(
                 var answerStarted = false
                 var mcpToolsUsed = 0
                 var mcpUsed = false
+                var browserToolsUsed = 0
                 // Pool status (cooldowns, last used) is persisted as
                 // rotation happens, without interrupting the request.
                 var liveSettings = settings
@@ -4088,12 +4123,12 @@ fun AiPane(
                             System.currentTimeMillis() - activity.thinkingStartedAt
                     }
                 }
-                suspend fun attempt(usedSettings: AiSettings): AiReply {
+                suspend fun attempt(usedSettings: AiSettings, userOverride: String = userContent): AiReply {
                     return try {
                     withContext(Dispatchers.IO) {
                         AiClient.chatStreamWithRotation(
                             usedSettings,
-                            system = system, user = userContent, call = call,
+                            system = system, user = userOverride, call = call,
                             onKeyEvent = ::keyEvent,
                             onPoolChanged = ::poolChanged,
                             onConnected = { activity.stage = 2 },
@@ -4144,13 +4179,13 @@ fun AiPane(
                     withContext(Dispatchers.IO) {
                         AiClient.chatWithRotation(
                             usedSettings,
-                            system = system, user = userContent, call = call,
+                            system = system, user = userOverride, call = call,
                             onKeyEvent = ::keyEvent,
                             onPoolChanged = ::poolChanged)
                     }
                     }
                 }
-                suspend fun plainAttempt(): AiReply {
+                suspend fun plainAttempt(userOverride: String = userContent): AiReply {
                     // Auto-switch chain: active provider (all its keys
                     // rotate inside attempt), then fallback order.
                     val effort = sessionEffort ?: providersState.reasoningEffort
@@ -4215,7 +4250,7 @@ fun AiPane(
                             answerStarted = false
                         }
                         try {
-                            return attempt(entry.cfg)
+                            return attempt(entry.cfg, userOverride)
                         } catch (e: Exception) {
                             if (call.cancelled ||
                                 e is CancellationException) throw e
@@ -4238,7 +4273,8 @@ fun AiPane(
                     val enabled = mcpServers.filter {
                         it.enabled && it.url.isNotBlank()
                     }
-                    if (enabled.isEmpty() && rootUri == null) return null
+                    // Browser tools are always available, so the tool
+                    // loop runs even without MCP servers / project.
                     activity.stage = 1
                     val sessions = mutableMapOf<String, McpSession>()
                     val discovered = mutableListOf<McpTool>()
@@ -4258,13 +4294,10 @@ fun AiPane(
                             }
                         }
                     }
-                    if (discovered.isEmpty() && rootUri == null) {
-                        if (failures.isNotEmpty()) {
-                            activity.addNote(
-                                "MCP unavailable: " +
-                                    failures.joinToString("; "))
-                        }
-                        return null
+                    if (discovered.isEmpty() && failures.isNotEmpty()) {
+                        activity.addNote(
+                            "MCP unavailable: " +
+                                failures.joinToString("; "))
                     }
                     mcpUsed = discovered.isNotEmpty()
                     if (failures.isNotEmpty()) {
@@ -4280,6 +4313,10 @@ fun AiPane(
                         for (i in 0 until defs.length()) {
                             toolsJson.put(defs.optJSONObject(i))
                         }
+                    }
+                    val browserDefs = BrowserController.definitions()
+                    for (i in 0 until browserDefs.length()) {
+                        toolsJson.put(browserDefs.optJSONObject(i))
                     }
                     discovered.forEachIndexed { idx, tool ->
                         val safe = tool.name.replace(
@@ -4388,6 +4425,21 @@ fun AiPane(
                                         }
                                         out.take(8000)
                                     }
+                                    fnName in BrowserController.TOOL_NAMES -> {
+                                        val (out, note) =
+                                            browserController.execute(
+                                                fnName, args,
+                                                isCancelled = { call.cancelled },
+                                                onAiUse = {
+                                                    browserController.aiBrowsing = true
+                                                    onAiBrowsing()
+                                                })
+                                        browserToolsUsed++
+                                        if (note != null) {
+                                            activity.notes.add(note)
+                                        }
+                                        out.take(8000)
+                                    }
                                     tool != null -> {
                                         val out = withContext(Dispatchers.IO) {
                                             val session = sessions[tool.serverId]
@@ -4427,14 +4479,14 @@ fun AiPane(
                     throw IllegalStateException("Tool loop ended unexpectedly.")
                 }
 
-                val reply: AiReply = try {
+                var reply: AiReply = try {
                     mcpAttempt() ?: plainAttempt()
                 } catch (e: ProviderHttpException) {
                     // Provider/model rejects tools: fall back to plain
                     // chat + aprax action blocks (only before any tool
                     // actually ran).
                     if ((e.code == 400 || e.code == 422) &&
-                        mcpToolsUsed == 0 &&
+                        mcpToolsUsed == 0 && browserToolsUsed == 0 &&
                         fileTools.actions.isEmpty() && !call.cancelled
                     ) {
                         activity.addNote(
@@ -4444,6 +4496,52 @@ fun AiPane(
                     } else throw e
                 }
                 if (call.cancelled) throw CancellationException()
+                // Fallback protocol for models without tool calling:
+                // aprax-browser blocks execute in the inbuilt browser,
+                // page results go back to the model, up to 3 rounds.
+                var browserRounds = 0
+                while (true) {
+                    val (noBrowserText, browserActions) =
+                        parseApraxBrowserBlocks(reply.text)
+                    if (browserActions.isEmpty()) break
+                    if (browserRounds >= 3 || call.cancelled) {
+                        reply = AiReply(noBrowserText, reply.reasoning)
+                        break
+                    }
+                    browserRounds++
+                    val results = StringBuilder()
+                    for (action in browserActions.take(6)) {
+                        if (call.cancelled) throw CancellationException()
+                        val mapped = browserActionToTool(action)
+                        if (mapped == null) {
+                            results.append("Unknown browser action: ")
+                                .append(action.toString()).append("\n")
+                            continue
+                        }
+                        val (out, note) = browserController.execute(
+                            mapped.first, mapped.second,
+                            isCancelled = { call.cancelled },
+                            onAiUse = {
+                                browserController.aiBrowsing = true
+                                onAiBrowsing()
+                            })
+                        browserToolsUsed++
+                        if (note != null) activity.notes.add(note)
+                        results.append("[").append(mapped.first)
+                            .append(" result]\n").append(out)
+                            .append("\n\n")
+                    }
+                    activity.addNote("Browser results sent to the model")
+                    reply = plainAttempt(
+                        userContent +
+                            "\n\n[Inbuilt browser results]\n" +
+                            results.toString().take(12000) +
+                            "\nContinue the task using these results. " +
+                            "If you need more browsing, emit another " +
+                            "aprax-browser block; otherwise give the " +
+                            "final answer and cite source URLs.")
+                    if (call.cancelled) throw CancellationException()
+                }
                 // Merge reasoning: streamed thinking wins; append fallback
                 // reasoning only when it adds something new.
                 synchronized(thinkSb) {
@@ -4468,7 +4566,8 @@ fun AiPane(
                     if (fresh.isNotEmpty()) onAgentFilesChanged(fresh)
                 }
                 val finalText = cleanedText.ifBlank {
-                    if (fileTools.actions.isNotEmpty()) "Done."
+                    if (fileTools.actions.isNotEmpty() ||
+                        browserToolsUsed > 0) "Done."
                     else reply.text
                 }
                 if (finalText.isBlank()) {
@@ -4542,6 +4641,10 @@ fun AiPane(
                     activity.visible = false
                 }
             } finally {
+                if (activity.call?.cancelled == true) {
+                    browserController.stopLoading()
+                }
+                browserController.aiBrowsing = false
                 onBusy(false)
                 activity.call = null
             }
