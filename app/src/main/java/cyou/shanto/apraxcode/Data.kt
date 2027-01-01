@@ -183,6 +183,14 @@ fun languageOf(name: String): String = when (name.substringAfterLast('.', "").lo
 
 // ------------------------------------------------------------- Settings store
 
+/** Appearance: mode = "system" | "dark" | "light"; preset id; customColor
+ *  is an ARGB value, 0 = use the preset accent. */
+data class AppearanceSettings(
+    val mode: String = "dark",
+    val preset: String = "midnight",
+    val customColor: Long = 0L
+)
+
 data class AiSettings(
     val baseUrl: String = "https://api.openai.com/v1",
     val apiKey: String = "",
@@ -208,6 +216,20 @@ class SettingsStore(context: Context) {
         model = prefs.getString("model", "") ?: "",
         temperature = prefs.getFloat("temperature", 0.7f)
     )
+
+    fun loadAppearance(): AppearanceSettings = AppearanceSettings(
+        mode = prefs.getString("theme_mode", "dark") ?: "dark",
+        preset = prefs.getString("theme_preset", "midnight") ?: "midnight",
+        customColor = prefs.getLong("theme_custom_color", 0L)
+    )
+
+    fun saveAppearance(a: AppearanceSettings) {
+        prefs.edit()
+            .putString("theme_mode", a.mode)
+            .putString("theme_preset", a.preset)
+            .putLong("theme_custom_color", a.customColor)
+            .apply()
+    }
 
     fun save(s: AiSettings) {
         prefs.edit()

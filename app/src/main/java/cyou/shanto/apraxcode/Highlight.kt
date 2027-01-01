@@ -63,3 +63,36 @@ class CodeHighlightTransformation(private val enabled: Boolean) : VisualTransfor
         return TransformedText(annotated, OffsetMapping.Identity)
     }
 }
+
+/** Static syntax-highlighted code for chat code blocks (always-dark surface). */
+fun highlightedCode(code: String): AnnotatedString {
+    val base = SpanStyle(color = Color(0xFFE2E8F0))
+    if (code.length > HIGHLIGHT_MAX_CHARS) {
+        return buildAnnotatedString { pushStyle(base); append(code); pop() }
+    }
+    val keyword = SpanStyle(color = Color(0xFFC792EA))
+    val string = SpanStyle(color = Color(0xFF9ECE6A))
+    val comment = SpanStyle(color = Color(0xFF5C6773), fontStyle = FontStyle.Italic)
+    val number = SpanStyle(color = Color(0xFFFF9E64))
+    val type = SpanStyle(color = Color(0xFF7DCFFF))
+    return buildAnnotatedString {
+        pushStyle(base); append(code); pop()
+        for (m in TOKEN_REGEX.findAll(code)) {
+            val style = when {
+                m.groups[1] != null -> comment
+                m.groups[2] != null -> string
+                m.groups[3] != null -> number
+                m.groups[4] != null -> {
+                    val word = m.groups[4]!!.value
+                    when {
+                        word in KEYWORDS -> keyword
+                        word.firstOrNull()?.isUpperCase() == true -> type
+                        else -> null
+                    }
+                }
+                else -> null
+            }
+            if (style != null) addStyle(style, m.range.first, m.range.last + 1)
+        }
+    }
+}

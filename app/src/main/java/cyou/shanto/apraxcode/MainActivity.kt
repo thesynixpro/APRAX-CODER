@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -48,6 +49,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -74,6 +76,10 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.BrightnessAuto
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
@@ -118,6 +124,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -132,17 +139,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -155,39 +168,150 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Bg = Color(0xFF070B12)
-private val Surface1 = Color(0xFF0E1622)
-private val Surface2 = Color(0xFF162233)
-private val CardBorder = Color(0xFF22314A)
-private val Teal = Color(0xFF2DD4BF)
-private val Sky = Color(0xFF38BDF8)
-private val Violet = Color(0xFF8B5CF6)
-private val Amber = Color(0xFFFBBF24)
-private val RedSoft = Color(0xFFF87171)
-private val Muted = Color(0xFF94A3B8)
-private val TextMain = Color(0xFFF1F5F9)
+// ------------------------------------------------------------- Theme system
+//
+// One palette object drives every color in the app. The familiar names
+// (Bg, Surface1, Teal, ...) are getters over a snapshot state, so changing
+// mode / preset / custom accent recomposes the whole UI instantly.
 
-private val AccentBrush = Brush.linearGradient(listOf(Teal, Sky, Violet))
-private val HeaderBrush = Brush.horizontalGradient(
-    listOf(Color(0xFF0B1B2A), Color(0xFF0E1622), Color(0xFF131A30))
-)
-private val UserBubbleBrush = Brush.linearGradient(
-    listOf(Color(0xFF0F766E), Color(0xFF155E75), Color(0xFF3730A3))
+data class ThemePreset(
+    val id: String, val name: String,
+    val accent: Color, val accent2: Color, val accent3: Color
 )
 
-private val AppColors = darkColorScheme(
-    primary = Teal,
-    onPrimary = Color(0xFF04211C),
-    secondary = Sky,
-    tertiary = Violet,
-    background = Bg,
-    onBackground = TextMain,
-    surface = Surface1,
-    onSurface = TextMain,
-    surfaceVariant = Surface2,
-    onSurfaceVariant = Muted,
-    outline = CardBorder,
-    error = RedSoft
+val ThemePresets = listOf(
+    ThemePreset("midnight", "Midnight Teal",
+        Color(0xFF2DD4BF), Color(0xFF38BDF8), Color(0xFF8B5CF6)),
+    ThemePreset("violet", "Violet Dream",
+        Color(0xFFA78BFA), Color(0xFF8B5CF6), Color(0xFFEC4899)),
+    ThemePreset("ocean", "Ocean Blue",
+        Color(0xFF38BDF8), Color(0xFF2563EB), Color(0xFF06B6D4)),
+    ThemePreset("forest", "Forest Green",
+        Color(0xFF34D399), Color(0xFF22C55E), Color(0xFF84CC16)),
+    ThemePreset("sunset", "Sunset",
+        Color(0xFFFB923C), Color(0xFFF43F5E), Color(0xFFA855F7)),
+    ThemePreset("rose", "Rose",
+        Color(0xFFFB7185), Color(0xFFEC4899), Color(0xFF8B5CF6))
+)
+
+data class AppPalette(
+    val dark: Boolean,
+    val bg: Color, val surface1: Color, val surface2: Color, val border: Color,
+    val accent: Color, val accent2: Color, val accent3: Color,
+    val muted: Color, val text: Color,
+    val header: List<Color>, val userBubble: List<Color>
+)
+
+fun mix(a: Color, b: Color, t: Float): Color = Color(
+    red = a.red + (b.red - a.red) * t,
+    green = a.green + (b.green - a.green) * t,
+    blue = a.blue + (b.blue - a.blue) * t,
+    alpha = 1f
+)
+
+fun buildPalette(appearance: AppearanceSettings, systemDark: Boolean): AppPalette {
+    val dark = when (appearance.mode) {
+        "light" -> false
+        "system" -> systemDark
+        else -> true
+    }
+    val preset = ThemePresets.firstOrNull { it.id == appearance.preset }
+        ?: ThemePresets[0]
+    var a1 = preset.accent
+    var a2 = preset.accent2
+    var a3 = preset.accent3
+    if (appearance.customColor != 0L) {
+        val custom = Color(appearance.customColor.toInt())
+        a1 = custom
+        a2 = mix(custom, Color(0xFF38BDF8), 0.45f)
+        a3 = mix(custom, Color(0xFF8B5CF6), 0.45f)
+    }
+    // Accents double as text/icon colors, so darken them a touch on light bg.
+    val accent = if (dark) a1 else mix(a1, Color.Black, 0.22f)
+    val accent2 = if (dark) a2 else mix(a2, Color.Black, 0.18f)
+    val accent3 = if (dark) a3 else mix(a3, Color.Black, 0.15f)
+    return if (dark) AppPalette(
+        dark = true,
+        bg = mix(Color(0xFF070B12), a1, 0.05f),
+        surface1 = mix(Color(0xFF0E1622), a1, 0.06f),
+        surface2 = mix(Color(0xFF162233), a1, 0.09f),
+        border = mix(Color(0xFF22314A), a1, 0.18f),
+        accent = accent, accent2 = accent2, accent3 = accent3,
+        muted = Color(0xFF94A3B8), text = Color(0xFFF1F5F9),
+        header = listOf(
+            mix(Color(0xFF0B1B2A), a1, 0.10f),
+            mix(Color(0xFF0E1622), a2, 0.07f),
+            mix(Color(0xFF131A30), a3, 0.12f)
+        ),
+        userBubble = listOf(
+            mix(a1, Color.Black, 0.42f),
+            mix(a2, Color.Black, 0.48f),
+            mix(a3, Color.Black, 0.38f)
+        )
+    ) else AppPalette(
+        dark = false,
+        bg = mix(Color(0xFFF3F6FA), a1, 0.05f),
+        surface1 = mix(Color.White, a1, 0.02f),
+        surface2 = mix(Color(0xFFE7EDF4), a1, 0.10f),
+        border = mix(Color(0xFFD3DCE8), a1, 0.20f),
+        accent = accent, accent2 = accent2, accent3 = accent3,
+        muted = Color(0xFF5B6B7F), text = Color(0xFF0F172A),
+        header = listOf(
+            mix(Color.White, a1, 0.10f),
+            mix(Color(0xFFF3F6FA), a2, 0.08f),
+            mix(Color.White, a3, 0.10f)
+        ),
+        userBubble = listOf(
+            mix(a1, Color.Black, 0.28f),
+            mix(a2, Color.Black, 0.32f),
+            mix(a3, Color.Black, 0.25f)
+        )
+    )
+}
+
+private var paletteState by mutableStateOf(buildPalette(AppearanceSettings(), true))
+val Palette: AppPalette get() = paletteState
+
+private val Bg: Color get() = paletteState.bg
+private val Surface1: Color get() = paletteState.surface1
+private val Surface2: Color get() = paletteState.surface2
+private val CardBorder: Color get() = paletteState.border
+private val Teal: Color get() = paletteState.accent
+private val Sky: Color get() = paletteState.accent2
+private val Violet: Color get() = paletteState.accent3
+private val Amber: Color
+    get() = if (paletteState.dark) Color(0xFFFBBF24) else Color(0xFFB45309)
+private val RedSoft: Color
+    get() = if (paletteState.dark) Color(0xFFF87171) else Color(0xFFDC2626)
+private val Muted: Color get() = paletteState.muted
+private val TextMain: Color get() = paletteState.text
+private val OnAccent: Color
+    get() = if (paletteState.accent.luminance() > 0.55f) Color(0xFF0F172A)
+            else Color.White
+
+private val AccentBrush: Brush
+    get() = Brush.linearGradient(
+        listOf(paletteState.accent, paletteState.accent2, paletteState.accent3)
+    )
+private val HeaderBrush: Brush
+    get() = Brush.horizontalGradient(paletteState.header)
+private val UserBubbleBrush: Brush
+    get() = Brush.linearGradient(paletteState.userBubble)
+
+fun appColorScheme(p: AppPalette) = if (p.dark) darkColorScheme(
+    primary = p.accent, onPrimary = OnAccent,
+    secondary = p.accent2, tertiary = p.accent3,
+    background = p.bg, onBackground = p.text,
+    surface = p.surface1, onSurface = p.text,
+    surfaceVariant = p.surface2, onSurfaceVariant = p.muted,
+    outline = p.border, error = Color(0xFFF87171)
+) else lightColorScheme(
+    primary = p.accent, onPrimary = OnAccent,
+    secondary = p.accent2, tertiary = p.accent3,
+    background = p.bg, onBackground = p.text,
+    surface = p.surface1, onSurface = p.text,
+    surfaceVariant = p.surface2, onSurfaceVariant = p.muted,
+    outline = p.border, error = Color(0xFFDC2626)
 )
 
 fun formatElapsed(ms: Long): String {
@@ -216,10 +340,10 @@ fun GradientButton(
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon != null) {
                 Icon(icon, contentDescription = null,
-                    tint = if (enabled) Color.White else Muted, modifier = Modifier.size(19.dp))
+                    tint = if (enabled) OnAccent else Muted, modifier = Modifier.size(19.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Text(text, color = if (enabled) Color.White else Muted,
+            Text(text, color = if (enabled) OnAccent else Muted,
                 fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
     }
@@ -294,9 +418,15 @@ fun rememberAppScope(): CoroutineScope =
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Apply the saved appearance before the first frame (no theme flash).
+        val systemDark = (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        paletteState = buildPalette(SettingsStore(this).loadAppearance(), systemDark)
         setContent {
-            MaterialTheme(colorScheme = AppColors) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Bg) { AppRoot() }
+            val palette = Palette
+            MaterialTheme(colorScheme = appColorScheme(palette)) {
+                Surface(modifier = Modifier.fillMaxSize(), color = palette.bg) { AppRoot() }
             }
         }
     }
@@ -323,6 +453,16 @@ fun AppRoot() {
 
     var screen by remember { mutableStateOf(Screen.Files) }
     var settings by remember { mutableStateOf(store.load()) }
+    var appearance by remember { mutableStateOf(store.loadAppearance()) }
+    val systemDark = isSystemInDarkTheme()
+    LaunchedEffect(appearance, systemDark) {
+        paletteState = buildPalette(appearance, systemDark)
+    }
+    fun updateAppearance(a: AppearanceSettings) {
+        appearance = a
+        store.saveAppearance(a)
+        paletteState = buildPalette(a, systemDark)
+    }
     var rootUri by remember { mutableStateOf(store.rootTreeUri?.let { Uri.parse(it) }) }
     var rootName by remember { mutableStateOf("Folder") }
     val stack = remember { mutableStateListOf<Pair<String, String>>() } // docId to name
@@ -578,6 +718,8 @@ fun AppRoot() {
                             onSave = { saveTab(it) },
                             settings = settings,
                             onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
+                            appearance = appearance,
+                            onAppearanceChange = { updateAppearance(it) },
                             chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                             onAiBusy = { aiBusy = it },
                             goSettings = { screen = Screen.Settings },
@@ -614,6 +756,8 @@ fun AppRoot() {
                                 onSave = { saveTab(it) },
                                 settings = settings,
                                 onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
+                                appearance = appearance,
+                                onAppearanceChange = { updateAppearance(it) },
                                 chat = chat, aiBusy = aiBusy, aiActivity = aiActivity,
                                 onAiBusy = { aiBusy = it },
                                 goSettings = { screen = Screen.Settings },
@@ -647,6 +791,8 @@ fun ContentPane(
     onSelectTab: (Int) -> Unit, onCloseTab: (Int) -> Unit,
     onSave: (TabState) -> Unit,
     settings: AiSettings, onSettingsSaved: (AiSettings) -> Unit,
+    appearance: AppearanceSettings,
+    onAppearanceChange: (AppearanceSettings) -> Unit,
     chat: MutableList<ChatMsg>, aiBusy: Boolean, onAiBusy: (Boolean) -> Unit,
     aiActivity: AiActivityState,
     goSettings: () -> Unit, goFiles: () -> Unit,
@@ -672,7 +818,9 @@ fun ContentPane(
                 goSettings = goSettings, snack = snack
             )
             Screen.Settings -> SettingsPane(
-                settings = settings, onSaved = onSettingsSaved, snack = snack, onError = onError
+                settings = settings, onSaved = onSettingsSaved,
+                appearance = appearance, onAppearanceChange = onAppearanceChange,
+                snack = snack, onError = onError
             )
         }
     }
@@ -977,7 +1125,7 @@ fun FilesPane(
                             onError("Delete failed.\n\n${e.message ?: ""}")
                         }
                     }
-                }) { Text("Delete", color = Color(0xFFF87171)) }
+                }) { Text("Delete", color = RedSoft) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
@@ -1074,7 +1222,7 @@ fun EditorPane(
                 Text(
                     "${languageOf(tab.name)}  •  ${tab.value.text.count { it == '\n' } + 1} lines" +
                         if (tab.dirty) "  •  unsaved changes" else "  •  saved",
-                    fontSize = 12.sp, color = if (tab.dirty) Color(0xFFFBBF24) else Muted,
+                    fontSize = 12.sp, color = if (tab.dirty) Amber else Muted,
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = { onSave(tab) }, enabled = tab.dirty) {
@@ -1096,7 +1244,7 @@ fun EditorPane(
             val lineHeight = 20.sp
             val codeStyle = TextStyle(
                 fontFamily = FontFamily.Monospace, fontSize = 14.sp,
-                lineHeight = lineHeight, color = TextMain
+                lineHeight = lineHeight, color = Color(0xFFE2E8F0)
             )
             val highlight = remember(tab.name) {
                 CodeHighlightTransformation(
@@ -1105,6 +1253,7 @@ fun EditorPane(
             }
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth()
+                    .background(Color(0xFF0A0F16))
                     .verticalScroll(remember(tab.documentId) { ScrollState(0) })
                     .padding(vertical = 10.dp)
             ) {
@@ -1153,7 +1302,7 @@ fun EditorPane(
             text = { Text("\"${t?.name}\" has unsaved changes. Close it and lose them?") },
             confirmButton = {
                 TextButton(onClick = { closeConfirm = null; onCloseTab(idx) }) {
-                    Text("Discard", color = Color(0xFFF87171))
+                    Text("Discard", color = RedSoft)
                 }
             },
             dismissButton = {
@@ -1165,27 +1314,278 @@ fun EditorPane(
 
 // --------------------------------------------------------------- AI pane
 
-data class MsgSegment(val isCode: Boolean, val lang: String, val text: String)
+// ---------------------------------------------------------- Markdown render
+//
+// Lightweight markdown for AI replies (no library): headings, bold/italic,
+// inline code chips, links, bullet/numbered lists, quotes, rules, tables
+// and fenced code blocks in a dark box. Unclosed markers while streaming
+// render styled instead of showing raw ** or ```.
 
-fun parseSegments(markdown: String): List<MsgSegment> {
-    val regex = Regex("```([A-Za-z0-9_+-]*)\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
-    val out = mutableListOf<MsgSegment>()
-    var last = 0
-    for (m in regex.findAll(markdown)) {
-        if (m.range.first > last) {
-            val t = markdown.substring(last, m.range.first).trim()
-            if (t.isNotEmpty()) out += MsgSegment(false, "", t)
+data class MdBlock(
+    val kind: String, // code, heading, bullet, numbered, quote, rule, table, para
+    val text: String,
+    val lang: String = "",
+    val level: Int = 0
+)
+
+fun parseMarkdown(markdown: String): List<MdBlock> {
+    val lines = markdown.replace("\r\n", "\n").split("\n")
+    val out = mutableListOf<MdBlock>()
+    val para = mutableListOf<String>()
+    fun flushPara() {
+        if (para.isNotEmpty()) {
+            out += MdBlock("para", para.joinToString("\n").trim())
+            para.clear()
         }
-        out += MsgSegment(true, m.groupValues[1].ifBlank { "code" },
-            m.groupValues[2].trimEnd('\n'))
-        last = m.range.last + 1
     }
-    if (last < markdown.length) {
-        val t = markdown.substring(last).trim()
-        if (t.isNotEmpty()) out += MsgSegment(false, "", t)
+    val heading = Regex("""^(#{1,6})\s+(.*)$""")
+    val bullet = Regex("""^(\s*)[-*•]\s+(.*)$""")
+    val numbered = Regex("""^(\s*)(\d+)[.)]\s+(.*)$""")
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+        when {
+            trimmed.startsWith("```") -> {
+                flushPara()
+                val lang = trimmed.removePrefix("```").trim()
+                    .split(" ").firstOrNull()?.ifBlank { "code" } ?: "code"
+                val code = mutableListOf<String>()
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith("```")) {
+                    code += lines[i]; i++
+                }
+                // i is at closing fence or EOF (streaming) — both fine.
+                out += MdBlock("code", code.joinToString("\n").trimEnd('\n'), lang)
+            }
+            trimmed.isEmpty() -> flushPara()
+            heading.matches(trimmed) -> {
+                flushPara()
+                val m = heading.find(trimmed)!!
+                out += MdBlock("heading", m.groupValues[2].trim(),
+                    level = m.groupValues[1].length)
+            }
+            trimmed.matches(Regex("""(-{3,}|\*{3,}|_{3,})""")) -> {
+                flushPara(); out += MdBlock("rule", "")
+            }
+            trimmed.startsWith(">") -> {
+                flushPara()
+                out += MdBlock("quote", trimmed.removePrefix(">").trim())
+            }
+            bullet.matches(line) -> {
+                flushPara()
+                val m = bullet.find(line)!!
+                out += MdBlock("bullet", m.groupValues[2].trim(),
+                    level = (m.groupValues[1].length / 2).coerceAtMost(3))
+            }
+            numbered.matches(line) -> {
+                flushPara()
+                val m = numbered.find(line)!!
+                out += MdBlock("numbered", m.groupValues[3].trim(),
+                    lang = m.groupValues[2],
+                    level = (m.groupValues[1].length / 2).coerceAtMost(3))
+            }
+            trimmed.startsWith("|") && trimmed.endsWith("|") -> {
+                flushPara()
+                val rows = mutableListOf<String>()
+                while (i < lines.size) {
+                    val t = lines[i].trim()
+                    if (t.startsWith("|") && t.endsWith("|")) { rows += t; i++ }
+                    else break
+                }
+                i-- // outer loop advances past the last table row
+                out += MdBlock("table", rows.joinToString("\n"))
+            }
+            else -> para += line
+        }
+        i++
     }
-    if (out.isEmpty()) out += MsgSegment(false, "", markdown)
+    flushPara()
+    if (out.isEmpty()) out += MdBlock("para", markdown.trim())
     return out
+}
+
+/** Inline markdown -> AnnotatedString. [base] carries inherited style. */
+fun inlineMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+    appendInline(text, SpanStyle())
+}
+
+private fun AnnotatedString.Builder.appendInline(text: String, base: SpanStyle) {
+    var i = 0
+    fun emit(chunk: String, style: SpanStyle) {
+        if (chunk.isEmpty()) return
+        pushStyle(base.merge(style)); append(chunk); pop()
+    }
+    while (i < text.length) {
+        val rest = text.substring(i)
+        when {
+            rest.startsWith("`") && !rest.startsWith("```") -> {
+                val end = rest.indexOf('`', 1)
+                val content = if (end > 0) rest.substring(1, end) else rest.substring(1)
+                pushStyle(base.merge(SpanStyle(
+                    fontFamily = FontFamily.Monospace, color = Teal,
+                    background = Teal.copy(alpha = 0.14f), fontWeight = FontWeight.SemiBold
+                )))
+                append(" $content "); pop()
+                i += if (end > 0) end + 1 else rest.length
+            }
+            rest.startsWith("**") || rest.startsWith("__") -> {
+                val marker = rest.substring(0, 2)
+                val end = rest.indexOf(marker, 2)
+                val content = if (end > 0) rest.substring(2, end) else rest.substring(2)
+                appendInline(content, base.merge(SpanStyle(
+                    fontWeight = FontWeight.Bold, color = TextMain
+                )))
+                i += if (end > 0) end + 2 else rest.length
+            }
+            rest.startsWith("~~") -> {
+                val end = rest.indexOf("~~", 2)
+                val content = if (end > 0) rest.substring(2, end) else rest.substring(2)
+                appendInline(content, base.merge(
+                    SpanStyle(textDecoration = TextDecoration.LineThrough)))
+                i += if (end > 0) end + 2 else rest.length
+            }
+            rest.startsWith("[") -> {
+                val close = rest.indexOf("](")
+                val endParen = if (close > 0) rest.indexOf(')', close + 2) else -1
+                if (close > 0 && endParen > close) {
+                    val label = rest.substring(1, close)
+                    val url = rest.substring(close + 2, endParen)
+                    pushStringAnnotation("URL", url)
+                    pushStyle(base.merge(SpanStyle(
+                        color = Sky, textDecoration = TextDecoration.Underline,
+                        fontWeight = FontWeight.SemiBold
+                    )))
+                    append(label); pop(); pop()
+                    i += endParen + 1
+                } else {
+                    emit("[", SpanStyle()); i++
+                }
+            }
+            (rest.startsWith("*") || rest.startsWith("_")) && rest.length > 1 &&
+                !rest[1].isWhitespace() -> {
+                val marker = rest[0]
+                val end = rest.indexOf(marker, 1)
+                if (end > 1) {
+                    appendInline(rest.substring(1, end), base.merge(
+                        SpanStyle(fontStyle = FontStyle.Italic)))
+                    i += end + 1
+                } else {
+                    emit(marker.toString(), SpanStyle()); i++
+                }
+            }
+            else -> {
+                // Plain run up to the next possible marker.
+                var j = i + 1
+                while (j < text.length && text[j] !in "`*_~[") j++
+                emit(text.substring(i, j), SpanStyle())
+                i = j
+            }
+        }
+    }
+}
+
+@Composable
+fun MdInlineText(text: String, fontSize: Int = 14, color: Color = TextMain,
+                 fontWeight: FontWeight = FontWeight.Normal) {
+    val annotated = remember(text, Palette) { inlineMarkdown(text) }
+    val uriHandler = LocalUriHandler.current
+    ClickableText(
+        text = annotated,
+        style = TextStyle(color = color, fontSize = fontSize.sp,
+            lineHeight = (fontSize + 7).sp, fontWeight = fontWeight),
+        onClick = { offset ->
+            annotated.getStringAnnotations("URL", offset, offset)
+                .firstOrNull()?.let { ann ->
+                    try { uriHandler.openUri(ann.item) } catch (e: Exception) { }
+                }
+        }
+    )
+}
+
+@Composable
+fun MarkdownText(markdown: String, onCopy: (String) -> Unit) {
+    val blocks = remember(markdown) { parseMarkdown(markdown) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        blocks.forEach { block ->
+            when (block.kind) {
+                "code" -> CodeBlockCard(block.text, block.lang, onCopy)
+                "heading" -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.width(3.dp)
+                        .height(if (block.level <= 1) 20.dp else 16.dp)
+                        .background(AccentBrush, RoundedCornerShape(2.dp)))
+                    Spacer(Modifier.width(8.dp))
+                    MdInlineText(block.text,
+                        fontSize = when (block.level) { 1 -> 18; 2 -> 16; else -> 15 },
+                        fontWeight = FontWeight.Bold)
+                }
+                "bullet" -> Row(modifier = Modifier.padding(start = (block.level * 16).dp)) {
+                    Box(modifier = Modifier.padding(top = 7.dp).size(6.dp)
+                        .background(Teal, CircleShape))
+                    Spacer(Modifier.width(9.dp))
+                    Box(modifier = Modifier.weight(1f)) { MdInlineText(block.text) }
+                }
+                "numbered" -> Row(modifier = Modifier.padding(start = (block.level * 16).dp)) {
+                    Text("${block.lang}.", color = Teal, fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) { MdInlineText(block.text) }
+                }
+                "quote" -> Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Teal.copy(alpha = 0.07f))
+                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                ) {
+                    Box(modifier = Modifier.width(3.dp).height(18.dp)
+                        .background(Teal, RoundedCornerShape(2.dp)))
+                    Spacer(Modifier.width(9.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        MdInlineText(block.text, color = Muted)
+                    }
+                }
+                "rule" -> HorizontalDivider(color = CardBorder)
+                "table" -> MdTable(block.text)
+                else -> MdInlineText(block.text)
+            }
+        }
+    }
+}
+
+@Composable
+fun MdTable(raw: String) {
+    val rows = remember(raw) {
+        raw.split("\n").map { row ->
+            row.trim().trim('|').split("|").map { it.trim() }
+        }.filter { cells ->
+            cells.any { it.isNotEmpty() } &&
+                !cells.all { it.matches(Regex(""":?-{2,}:?""")) }
+        }
+    }
+    if (rows.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+    ) {
+        rows.forEachIndexed { r, cells ->
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .background(if (r == 0) Teal.copy(alpha = 0.12f)
+                                else if (r % 2 == 0) Surface2.copy(alpha = 0.5f)
+                                else Color.Transparent)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                cells.forEach { cell ->
+                    Box(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        MdInlineText(cell, fontSize = 13,
+                            fontWeight = if (r == 0) FontWeight.Bold
+                                         else FontWeight.Normal)
+                    }
+                }
+            }
+            if (r < rows.lastIndex) HorizontalDivider(color = CardBorder)
+        }
+    }
 }
 
 @Composable
@@ -1371,7 +1771,7 @@ fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCanc
                     Icon(Icons.Filled.Warning, contentDescription = null,
                         tint = Amber, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(note, fontSize = 12.sp, color = Color(0xFFFDE68A))
+                    Text(note, fontSize = 12.sp, color = TextMain)
                 }
             }
             activity.errorText?.let { err ->
@@ -1384,30 +1784,55 @@ fun AiActivityCard(activity: AiActivityState, busy: Boolean, animMs: Int, onCanc
 
 @Composable
 fun CodeBlockCard(code: String, lang: String, onCopy: (String) -> Unit) {
+    // Code always sits in a dark box, in both light and dark themes.
     Column(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
             .background(Color(0xFF0A0F16))
-            .border(1.dp, CardBorder, RoundedCornerShape(12.dp))
+            .border(1.dp, Teal.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().background(Surface2)
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.fillMaxWidth().background(Color(0xFF141E2E))
+                .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(modifier = Modifier.size(8.dp).background(Teal, CircleShape))
+            Spacer(Modifier.width(8.dp))
             Icon(Icons.Filled.Code, contentDescription = null,
                 tint = Teal, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(7.dp))
-            Text(lang, fontSize = 12.sp, color = Muted,
-                fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-            IconButton(onClick = { onCopy(code) }, modifier = Modifier.size(30.dp)) {
+            Text(lang, fontSize = 12.sp, color = Color(0xFFCBD5E1),
+                fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f))
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable { onCopy(code) }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = "Copy code",
-                    tint = Muted, modifier = Modifier.size(16.dp))
+                    tint = Color(0xFF94A3B8), modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Copy", fontSize = 12.sp, color = Color(0xFF94A3B8),
+                    fontWeight = FontWeight.SemiBold)
             }
         }
-        Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            Text(code, fontSize = 13.sp, fontFamily = FontFamily.Monospace,
-                color = Color(0xFFE2E8F0),
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+        HorizontalDivider(color = Color(0xFF22314A))
+        val highlighted = remember(code) { highlightedCode(code) }
+        val lineCount = remember(code) { code.count { it == '\n' } + 1 }
+        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+            Text(
+                text = (1..lineCount).joinToString("\n"),
+                fontSize = 12.sp, lineHeight = 18.sp,
+                fontFamily = FontFamily.Monospace, color = Color(0xFF475569),
+                textAlign = TextAlign.End,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp)
+            )
+            Box(modifier = Modifier.weight(1f)
+                .horizontalScroll(rememberScrollState())) {
+                Text(highlighted, fontSize = 13.sp, lineHeight = 18.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(end = 14.dp))
+            }
         }
     }
 }
@@ -1455,10 +1880,7 @@ fun AssistantBubble(
                     if (text.isBlank()) {
                         Text("Waiting for the model…", color = Muted, fontSize = 14.sp)
                     } else {
-                        parseSegments(text).forEach { seg ->
-                            if (seg.isCode) CodeBlockCard(seg.text, seg.lang, onCopy)
-                            else Text(seg.text, fontSize = 14.sp, color = TextMain)
-                        }
+                        MarkdownText(text, onCopy)
                         if (streaming) {
                             Text("▍", color = Teal, fontSize = 14.sp)
                         }
@@ -1953,6 +2375,8 @@ fun AiPane(
 @Composable
 fun SettingsPane(
     settings: AiSettings, onSaved: (AiSettings) -> Unit,
+    appearance: AppearanceSettings,
+    onAppearanceChange: (AppearanceSettings) -> Unit,
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
     val scope = rememberAppScope()
@@ -2014,6 +2438,198 @@ fun SettingsPane(
                 "Replies stream in live, step by step.",
             color = Muted, fontSize = 13.sp
         )
+
+        // Appearance card: mode, preset themes, custom accent
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Surface1),
+            shape = RoundedCornerShape(20.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CardBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Palette, contentDescription = null,
+                        tint = Teal, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(9.dp))
+                    Text("Appearance", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+
+                // Dark / Light / System switcher
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Surface2)
+                        .border(1.dp, CardBorder, RoundedCornerShape(14.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        Triple("system", "System", Icons.Filled.BrightnessAuto),
+                        Triple("dark", "Dark", Icons.Filled.DarkMode),
+                        Triple("light", "Light", Icons.Filled.LightMode)
+                    ).forEach { (mode, label, icon) ->
+                        val selected = appearance.mode == mode
+                        Box(
+                            modifier = Modifier.weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(if (selected) AccentBrush
+                                    else Brush.linearGradient(
+                                        listOf(Color.Transparent, Color.Transparent)))
+                                .clickable {
+                                    onAppearanceChange(appearance.copy(mode = mode))
+                                }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(icon, contentDescription = null,
+                                    tint = if (selected) OnAccent else Muted,
+                                    modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(label, fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) OnAccent else Muted)
+                            }
+                        }
+                    }
+                }
+
+                Text("Theme", fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    color = Muted)
+                ThemePresets.chunked(2).forEach { rowPresets ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        rowPresets.forEach { preset ->
+                            val selected = appearance.preset == preset.id &&
+                                appearance.customColor == 0L
+                            Row(
+                                modifier = Modifier.weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Surface2)
+                                    .border(
+                                        if (selected) 2.dp else 1.dp,
+                                        if (selected) preset.accent else CardBorder,
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable {
+                                        onAppearanceChange(appearance.copy(
+                                            preset = preset.id, customColor = 0L))
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(
+                                            preset.accent, preset.accent2,
+                                            preset.accent3))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) Icon(Icons.Filled.Check,
+                                        contentDescription = null, tint = Color.White,
+                                        modifier = Modifier.size(15.dp))
+                                }
+                                Spacer(Modifier.width(9.dp))
+                                Text(preset.name, fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold
+                                                 else FontWeight.Medium,
+                                    color = TextMain, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (rowPresets.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+
+                Text("Custom accent color", fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold, color = Muted)
+                val swatches = listOf(
+                    0xFF2DD4BF, 0xFF38BDF8, 0xFF2563EB, 0xFF8B5CF6,
+                    0xFFEC4899, 0xFFF43F5E, 0xFFFB923C, 0xFFF59E0B,
+                    0xFF84CC16, 0xFF22C55E, 0xFF14B8A6, 0xFF64748B
+                )
+                swatches.chunked(6).forEach { rowColors ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        rowColors.forEach { argb ->
+                            val selected = appearance.customColor == argb
+                            Box(
+                                modifier = Modifier.size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb.toInt()))
+                                    .border(
+                                        if (selected) 3.dp else 1.dp,
+                                        if (selected) TextMain else CardBorder,
+                                        CircleShape
+                                    )
+                                    .clickable {
+                                        onAppearanceChange(
+                                            appearance.copy(customColor = argb))
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) Icon(Icons.Filled.Check,
+                                    contentDescription = null, tint = Color.White,
+                                    modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+
+                // Fine-tune with RGB sliders (sets a custom accent).
+                val currentAccent = if (appearance.customColor != 0L)
+                    Color(appearance.customColor.toInt())
+                else (ThemePresets.firstOrNull { it.id == appearance.preset }
+                    ?: ThemePresets[0]).accent
+                fun setChannel(r: Float, g: Float, b: Float) {
+                    val c = Color(r, g, b)
+                    val argb = (0xFF000000L) or
+                        ((c.red * 255).toInt().toLong() shl 16) or
+                        ((c.green * 255).toInt().toLong() shl 8) or
+                        (c.blue * 255).toInt().toLong()
+                    onAppearanceChange(appearance.copy(customColor = argb))
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("R", fontSize = 12.sp, color = Muted,
+                            modifier = Modifier.width(16.dp))
+                        Slider(value = currentAccent.red,
+                            onValueChange = {
+                                setChannel(it, currentAccent.green, currentAccent.blue)
+                            },
+                            valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("G", fontSize = 12.sp, color = Muted,
+                            modifier = Modifier.width(16.dp))
+                        Slider(value = currentAccent.green,
+                            onValueChange = {
+                                setChannel(currentAccent.red, it, currentAccent.blue)
+                            },
+                            valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("B", fontSize = 12.sp, color = Muted,
+                            modifier = Modifier.width(16.dp))
+                        Slider(value = currentAccent.blue,
+                            onValueChange = {
+                                setChannel(currentAccent.red, currentAccent.green, it)
+                            },
+                            valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                    }
+                    if (appearance.customColor != 0L) {
+                        TextButton(onClick = {
+                            onAppearanceChange(appearance.copy(customColor = 0L))
+                        }) { Text("Reset to preset accent") }
+                    }
+                }
+            }
+        }
 
         // Provider card
         Card(
