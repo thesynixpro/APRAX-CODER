@@ -1,27 +1,3 @@
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier.clip(RoundedCornerShape(50))
-                        .background(Violet.copy(alpha = 0.16f))
-                        .border(1.dp, Violet.copy(alpha = 0.4f), RoundedCornerShape(50))
-                        .padding(horizontal = 11.dp, vertical = 4.dp)
-                ) {
-                    Text(languageOf(tab.name), fontSize = 12.sp, color = Color(0xFFC4B5FD),
-                        fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    if (tab.dirty) "Unsaved changes" else "Saved",
-                    fontSize = 12.sp, color = if (tab.dirty) Amber else Muted,
-                    modifier = Modifier.weight(1f)
-                )
-                GradientButton("Save", Icons.Filled.Save, enabled = tab.dirty, compact = true) { onSave(tab) }
-            }
-            HorizontalDivider(color = CardBorder)
-
 package cyou.shanto.apraxcode
 
 import android.content.Intent
