@@ -9,18 +9,18 @@ plugins {
 // has the same signature and Android installs it over the previous version
 // without uninstalling. Without the env vars (local builds), the default
 // debug signing is used as before.
-val keystorePath: String? = System.getenv("KEYSTORE_PATH")
-val keystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
-val keyAlias: String? = System.getenv("KEY_ALIAS")
-val keyPassword: String? = System.getenv("KEY_PASSWORD")
+val envKeystorePath: String? = System.getenv("KEYSTORE_PATH")
+val envKeystorePassword: String? = System.getenv("KEYSTORE_PASSWORD")
+val envKeyAlias: String? = System.getenv("KEY_ALIAS")
+val envKeyPassword: String? = System.getenv("KEY_PASSWORD")
 // Fall back to the keystore password when KEY_PASSWORD is missing/blank:
 // keytool-generated keystores commonly use the same password for both, and
 // a missing secret must not break packaging with a half-configured signer.
 val effectiveKeyPassword: String? =
-    keyPassword?.takeIf { it.isNotBlank() } ?: keystorePassword
-val hasStableSigning = !keystorePath.isNullOrBlank() &&
-    !keystorePassword.isNullOrBlank() && !keyAlias.isNullOrBlank() &&
-    !effectiveKeyPassword.isNullOrBlank() && file(keystorePath).exists()
+    envKeyPassword?.takeIf { it.isNotBlank() } ?: envKeystorePassword
+val hasStableSigning = !envKeystorePath.isNullOrBlank() &&
+    !envKeystorePassword.isNullOrBlank() && !envKeyAlias.isNullOrBlank() &&
+    !effectiveKeyPassword.isNullOrBlank() && file(envKeystorePath).exists()
 
 // Monotonic versionCode in CI: 1000 + GitHub run number, so every release
 // is newer than the last and Android accepts it as an update. The in-app
@@ -35,9 +35,9 @@ android {
     signingConfigs {
         if (hasStableSigning) {
             create("stable") {
-                storeFile = file(keystorePath!!)
-                storePassword = keystorePassword
-                keyAlias = keyAlias
+                storeFile = file(envKeystorePath!!)
+                storePassword = envKeystorePassword
+                keyAlias = envKeyAlias
                 this.keyPassword = effectiveKeyPassword
             }
         }
