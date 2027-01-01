@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -427,7 +428,7 @@ fun SearchInFolderDialog(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "Searching (up to 2,000 files)…",
-                            fontSize = 13.sp, color = colors.onSurfaceVariant,
+                            fontSize = 13.sp, color = mutedC,
                             modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { cancelledFlag.set(true); job?.cancel(); searching = false }) {
@@ -438,7 +439,7 @@ fun SearchInFolderDialog(
                     Text(
                         if (results.isEmpty()) "No matches found."
                         else "${results.size} match(es). Tap a file to open it.",
-                        fontSize = 13.sp, color = colors.onSurfaceVariant
+                        fontSize = 13.sp, color = mutedC
                     )
                 }
                 if (results.isNotEmpty()) {
@@ -449,7 +450,7 @@ fun SearchInFolderDialog(
                                     .padding(vertical = 4.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
-                                        colors.surfaceVariant.copy(alpha = 0.45f)
+                                        surf2C.copy(alpha = 0.45f)
                                     )
                                     .clickable {
                                         if (!hit.node.isDirectory) {
@@ -468,18 +469,18 @@ fun SearchInFolderDialog(
                                 )
                                 Text(
                                     hit.path, fontSize = 11.sp,
-                                    color = colors.onSurfaceVariant,
+                                    color = mutedC,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                                 if (hit.snippet.isNotBlank()) {
                                     Text(
                                         hit.snippet, fontSize = 12.sp,
-                                        color = colors.onSurfaceVariant,
+                                        color = mutedC,
                                         maxLines = 2, overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            HorizontalDivider(color = colors.surfaceVariant)
+                            HorizontalDivider(color = surf2C)
                         }
                     }
                 }
@@ -523,8 +524,8 @@ fun SortDialog(
                         modifier = Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(
-                                if (mode == id) colors.primary.copy(alpha = 0.14f)
-                                else colors.surface
+                                if (mode == id) accentC.copy(alpha = 0.14f)
+                                else surfC
                             )
                             .clickable { mode = id }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -534,15 +535,15 @@ fun SortDialog(
                             label, fontSize = 14.sp,
                             fontWeight = if (mode == id) FontWeight.Bold
                             else FontWeight.Normal,
-                            color = if (mode == id) colors.primary
-                            else colors.onSurface,
+                            color = if (mode == id) accentC
+                            else textC,
                             modifier = Modifier.weight(1f)
                         )
                         if (mode == id) {
                             Text(
                                 if (ascending) "A to Z / small to large"
                                 else "Z to A / large to small",
-                                fontSize = 11.sp, color = colors.onSurfaceVariant
+                                fontSize = 11.sp, color = mutedC
                             )
                         }
                     }
@@ -602,12 +603,12 @@ fun NewProjectDialog(
                         modifier = Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(
-                                if (isSelected) colors.primary.copy(alpha = 0.14f)
-                                else colors.surfaceVariant.copy(alpha = 0.5f)
+                                if (isSelected) accentC.copy(alpha = 0.14f)
+                                else surf2C.copy(alpha = 0.5f)
                             )
                             .border(
                                 1.dp,
-                                if (isSelected) colors.primary else colors.outline,
+                                if (isSelected) accentC else borderC,
                                 RoundedCornerShape(18.dp)
                             )
                             .clickable { selected = template }
@@ -616,12 +617,12 @@ fun NewProjectDialog(
                         Text(
                             template.name, fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isSelected) colors.primary
-                            else colors.onSurface
+                            color = if (isSelected) accentC
+                            else textC
                         )
                         Text(
                             template.description, fontSize = 12.sp,
-                            color = colors.onSurfaceVariant
+                            color = mutedC
                         )
                     }
                 }
@@ -658,7 +659,7 @@ fun ChatHistoryDialog(
                 Text(
                     "No saved sessions yet. Tap \"New session\" to archive " +
                         "the current conversation here.",
-                    color = colors.onSurfaceVariant, fontSize = 13.sp
+                    color = mutedC, fontSize = 13.sp
                 )
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
@@ -668,7 +669,7 @@ fun ChatHistoryDialog(
                                 .padding(vertical = 4.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(
-                                    colors.surfaceVariant.copy(alpha = 0.45f)
+                                    surf2C.copy(alpha = 0.45f)
                                 )
                                 .clickable { onLoad(session); onDismiss() }
                                 .padding(vertical = 10.dp, horizontal = 12.dp),
@@ -676,7 +677,7 @@ fun ChatHistoryDialog(
                         ) {
                             Icon(
                                 Icons.Filled.History, contentDescription = null,
-                                tint = colors.primary, modifier = Modifier.size(20.dp)
+                                tint = accentC, modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -689,19 +690,19 @@ fun ChatHistoryDialog(
                                     format.format(Date(session.createdAt)) +
                                         "  •  ${session.messages.size} messages",
                                     fontSize = 11.sp,
-                                    color = colors.onSurfaceVariant
+                                    color = mutedC
                                 )
                             }
                             IconButton(onClick = { onDelete(session) }) {
                                 Icon(
                                     Icons.Filled.Delete,
                                     contentDescription = "Delete session",
-                                    tint = colors.onSurfaceVariant,
+                                    tint = mutedC,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
-                        HorizontalDivider(color = colors.surfaceVariant)
+                        HorizontalDivider(color = surf2C)
                     }
                 }
             }
@@ -737,7 +738,11 @@ private fun normalizeBrowserInput(raw: String): String {
  */
 @Composable
 fun BrowserPane() {
-    val colors = MaterialTheme.colorScheme
+    // Palette getters (not MaterialTheme.colorScheme): the scheme snapshot
+    // could lag theme changes and rendered the empty state black on cream.
+    val bgC = Bg; val surfC = Surface1; val surf2C = Surface2
+    val borderC = CardBorder; val accentC = Teal; val textC = TextMain
+    val mutedC = Muted
     var address by remember { mutableStateOf("") }
     var pageTitle by remember { mutableStateOf("") }
     var progress by remember { mutableStateOf(0) }
@@ -764,7 +769,7 @@ fun BrowserPane() {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().background(colors.background)) {
+    Column(modifier = Modifier.fillMaxSize().background(bgC).imePadding()) {
         // Pill address bar (site icon + host + reload inside one capsule),
         // with navigation moved to a bottom toolbar — minimal chrome so
         // the page itself gets the space.
@@ -772,28 +777,29 @@ fun BrowserPane() {
             modifier = Modifier.fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp)
                 .clip(RoundedCornerShape(50))
-                .background(colors.surfaceVariant)
-                .border(1.dp, colors.outline.copy(alpha = 0.5f),
+                .background(surfC)
+                .border(1.dp, borderC,
                     RoundedCornerShape(50))
                 .padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier.size(36.dp).clip(CircleShape)
-                    .background(colors.primary.copy(alpha = 0.16f)),
+                    .background(accentC.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     if (address.startsWith("https://")) Icons.Filled.Lock
                     else Icons.Filled.Public,
-                    contentDescription = null, tint = colors.primary,
+                    contentDescription = null, tint = accentC,
                     modifier = Modifier.size(18.dp)
                 )
             }
             OutlinedTextField(
                 value = address,
                 onValueChange = { address = it },
-                placeholder = { Text("Search or type a URL") },
+                placeholder = { Text("Search or type a URL", color = mutedC) },
+                textStyle = androidx.compose.ui.text.TextStyle(color = textC, fontSize = 15.sp),
                 singleLine = true,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(50),
@@ -822,7 +828,7 @@ fun BrowserPane() {
                 Icon(
                     if (loading) Icons.Filled.Stop else Icons.Filled.Refresh,
                     contentDescription = if (loading) "Stop loading" else "Reload",
-                    tint = colors.onSurface
+                    tint = textC
                 )
             }
         }
@@ -830,13 +836,13 @@ fun BrowserPane() {
             LinearProgressIndicator(
                 progress = { (progress.coerceIn(0, 100)) / 100f },
                 modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = colors.primary,
-                trackColor = colors.surfaceVariant
+                color = accentC,
+                trackColor = surf2C
             )
         }
         if (pageTitle.isNotBlank()) {
             Text(
-                pageTitle, fontSize = 12.sp, color = colors.onSurfaceVariant,
+                pageTitle, fontSize = 12.sp, color = mutedC,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 18.dp, vertical = 2.dp)
@@ -846,6 +852,7 @@ fun BrowserPane() {
             AndroidView(
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.loadWithOverviewMode = true
@@ -918,42 +925,42 @@ fun BrowserPane() {
             )
             if (!started) {
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(28.dp),
+                    modifier = Modifier.fillMaxSize().background(bgC).padding(28.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier.size(84.dp)
                             .clip(RoundedCornerShape(28.dp))
-                            .background(colors.primary.copy(alpha = 0.14f))
+                            .background(accentC.copy(alpha = 0.14f))
                             .border(
-                                1.dp, colors.primary.copy(alpha = 0.35f),
+                                1.dp, accentC.copy(alpha = 0.35f),
                                 RoundedCornerShape(28.dp)
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Filled.Public, contentDescription = null,
-                            tint = colors.primary, modifier = Modifier.size(42.dp)
+                            tint = accentC, modifier = Modifier.size(42.dp)
                         )
                     }
                     Spacer(Modifier.height(16.dp))
                     Text(
                         "Browse docs while you code",
                         fontSize = 19.sp, fontWeight = FontWeight.Bold,
-                        color = colors.onSurface
+                        color = textC
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         "Type a URL or a search above — for example " +
                             "developer.mozilla.org or \"kotlin coroutines guide\".",
-                        fontSize = 14.sp, color = colors.onSurfaceVariant
+                        fontSize = 14.sp, color = mutedC
                     )
                     Spacer(Modifier.height(22.dp))
                     Text(
                         "QUICK LINKS", fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = colors.onSurfaceVariant
+                        color = mutedC
                     )
                     Spacer(Modifier.height(10.dp))
                     Row(
@@ -967,8 +974,8 @@ fun BrowserPane() {
                             Column(
                                 modifier = Modifier.width(156.dp)
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(colors.surface)
-                                    .border(1.dp, colors.outline,
+                                    .background(surfC)
+                                    .border(1.dp, borderC,
                                         RoundedCornerShape(20.dp))
                                     .clickable {
                                         address = site
@@ -980,25 +987,25 @@ fun BrowserPane() {
                             ) {
                                 Icon(
                                     Icons.Filled.Public, contentDescription = null,
-                                    tint = colors.primary,
+                                    tint = accentC,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(site, fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = colors.onSurface, maxLines = 1,
+                                    color = textC, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis)
                                 Text("Open docs", fontSize = 11.sp,
-                                    color = colors.onSurfaceVariant)
+                                    color = mutedC)
                             }
                         }
                     }
                 }
             }
         }
-        HorizontalDivider(color = colors.outline.copy(alpha = 0.6f))
+        HorizontalDivider(color = borderC.copy(alpha = 0.6f))
         Row(
             modifier = Modifier.fillMaxWidth()
-                .background(colors.surface)
+                .background(surfC)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -1007,16 +1014,16 @@ fun BrowserPane() {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
-                    tint = if (canBack) colors.onSurface
-                    else colors.onSurfaceVariant.copy(alpha = 0.35f)
+                    tint = if (canBack) textC
+                    else mutedC.copy(alpha = 0.35f)
                 )
             }
             IconButton(onClick = { webView?.goForward() }, enabled = canForward) {
                 Icon(
                     Icons.AutoMirrored.Filled.ArrowForward,
                     contentDescription = "Forward",
-                    tint = if (canForward) colors.onSurface
-                    else colors.onSurfaceVariant.copy(alpha = 0.35f)
+                    tint = if (canForward) textC
+                    else mutedC.copy(alpha = 0.35f)
                 )
             }
             IconButton(onClick = {
@@ -1026,20 +1033,20 @@ fun BrowserPane() {
                 webView?.loadUrl("about:blank")
             }) {
                 Icon(Icons.Filled.Home, contentDescription = "Browser home",
-                    tint = colors.onSurface)
+                    tint = textC)
             }
             Box(
                 modifier = Modifier.size(30.dp)
-                    .border(2.dp, colors.onSurface, RoundedCornerShape(8.dp)),
+                    .border(2.dp, textC, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text("1", fontSize = 13.sp, fontWeight = FontWeight.Bold,
-                    color = colors.onSurface)
+                    color = textC)
             }
             Box {
                 IconButton(onClick = { showMenu = true }) {
                     Icon(Icons.Filled.MoreVert, contentDescription = "Browser menu",
-                        tint = colors.onSurface)
+                        tint = textC)
                 }
                 DropdownMenu(expanded = showMenu,
                     onDismissRequest = { showMenu = false }) {

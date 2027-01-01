@@ -221,7 +221,12 @@ data class AiSettings(
     /** Pool of API keys for this provider, rotated automatically when a
      *  key hits its rate limit / quota. [apiKey] mirrors the first entry
      *  for compatibility with older saved settings. */
-    val apiKeys: List<ApiKeyEntry> = emptyList()
+    val apiKeys: List<ApiKeyEntry> = emptyList(),
+    /** Wire format: "chat" (/chat/completions), "anthropic"
+     *  (Messages API) or "responses" (OpenAI Responses API). */
+    val apiStyle: String = "chat",
+    /** Reasoning effort: "auto" | "low" | "medium" | "high". */
+    val reasoningEffort: String = "auto"
 ) {
     /** Keys to try, in order. Falls back to the legacy single key. */
     fun effectiveKeys(): List<ApiKeyEntry> =
@@ -272,7 +277,9 @@ class SettingsStore(context: Context) {
             model = prefs.getString("model", "") ?: "",
             temperature = prefs.getFloat("temperature", 0.7f),
             fallbackModel = prefs.getString("fallback_model", "") ?: "",
-            apiKeys = pool
+            apiKeys = pool,
+            apiStyle = prefs.getString("api_style", "chat") ?: "chat",
+            reasoningEffort = prefs.getString("reasoning_effort", "auto") ?: "auto"
         )
     }
 
@@ -374,6 +381,8 @@ class SettingsStore(context: Context) {
             .putString("model", s.model.trim())
             .putFloat("temperature", s.temperature)
             .putString("fallback_model", s.fallbackModel.trim())
+            .putString("api_style", s.apiStyle)
+            .putString("reasoning_effort", s.reasoningEffort)
             .apply()
     }
 
@@ -566,16 +575,67 @@ object AiClient {
      *   https://api.openai.com/v1     -> unchanged
      *   https://host/custom/path      -> unchanged (custom path kept)
      *   https://host/v1/chat/completions -> https://host/v1
+     *   https://api.anthropic.com/v1/messages -> https://api.anthropic.com/v1
      */
     fun normalizeBase(raw: String): String {
         var u = raw.trim().trimEnd('/')
         if (u.isEmpty()) return u
         if (!u.contains("://")) u = "https://$u"
-        u = u.removeSuffix("/chat/completions").removeSuffix("/models").trimEnd('/')
+        u = u.removeSuffix("/chat/completions")
+            .removeSuffix("/messages")
+            .removeSuffix("/responses")
+            .removeSuffix("/models")
+            .trimEnd('/')
         val afterScheme = u.substringAfter("://")
         val path = afterScheme.substringAfter('/', "")
         if (path.isEmpty()) u = "$u/v1"
         return u
+    }
+
+    /** Normalized API style: "chat" | "anthropic" | "responses". */
+    private fun styleOf(settings: AiSettings): String =
+        when (settings.apiStyle.trim().lowercase()) {
+            "anthropic" -> "anthropic"
+            "responses" -> "responses"
+            else -> "chat"
+        }
+
+    /** Reasoning effort to send, or null for "auto"/unset. */
+    private fun effortOf(settings: AiSettings): String? =
+        settings.reasoningEffort.trim().lowercase()
+            .takeIf { it == "low" || it == "medium" || it == "high" }
+
+    private fun chatUrl(settings: AiSettings): String =
+        normalizeBase(settings.baseUrl) + "/chat/completions"
+
+    private fun responsesUrl(settings: AiSettings): String =
+        normalizeBase(settings.baseUrl) + "/responses"
+
+    /** Anthropic root: {base}/v1 (base may already end in /v1). */
+    private fun anthropicRoot(settings: AiSettings): String {
+        val base = normalizeBase(settings.baseUrl)
+        return if (base.endsWith("/v1")) base else "$base/v1"
+    }
+
+    private fun requestUrl(settings: AiSettings): String =
+        when (styleOf(settings)) {
+            "anthropic" -> anthropicRoot(settings) + "/messages"
+            "responses" -> responsesUrl(settings)
+            else -> chatUrl(settings)
+        }
+
+    private fun modelsUrl(settings: AiSettings): String =
+        if (styleOf(settings) == "anthropic")
+            anthropicRoot(settings) + "/models"
+        else normalizeBase(settings.baseUrl) + "/models"
+
+    private fun requireBaseAndModel(settings: AiSettings) {
+        if (normalizeBase(settings.baseUrl).isEmpty()) {
+            throw IllegalStateException("Set a base URL in Settings first.")
+        }
+        if (settings.model.isBlank()) throw IllegalStateException(
+            "Set a model name in Settings (or tap \"Fetch models\" to pick one)."
+        )
     }
 
     /** First non-blank string among reasoning fields of a delta/message. */
@@ -608,7 +668,12 @@ object AiClient {
         conn.connectTimeout = 15_000
         conn.readTimeout = 240_000
         conn.setRequestProperty("Accept", "application/json")
-        if (settings.apiKey.isNotBlank()) {
+        if (styleOf(settings) == "anthropic") {
+            if (settings.apiKey.isNotBlank()) {
+                conn.setRequestProperty("x-api-key", settings.apiKey.trim())
+            }
+            conn.setRequestProperty("anthropic-version", "2023-06-01")
+        } else if (settings.apiKey.isNotBlank()) {
             conn.setRequestProperty("Authorization", "Bearer ${settings.apiKey.trim()}")
         }
         return conn
@@ -654,79 +719,353 @@ object AiClient {
     private fun httpError(conn: HttpURLConnection, code: Int, body: String) =
         ProviderHttpException(code, errorMessage(code, body), retryAfterMs(conn), body)
 
-    /** GET {base}/models -> list of model ids. Throws with a readable message. */
-    fun fetchModels(settings: AiSettings): List<String> {
-        val base = normalizeBase(settings.baseUrl)
-        if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
-        val conn = open("$base/models", settings, "GET")
-        try {
-            val (code, body) = readBody(conn)
-            if (code !in 200..299) throw httpError(conn, code, body)
-            val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
-            val ids = mutableListOf<String>()
-            for (i in 0 until data.length()) {
-                data.optJSONObject(i)?.optString("id")?.takeIf { it.isNotBlank() }?.let { ids += it }
-            }
-            return ids.sorted()
-        } finally {
-            conn.disconnect()
-        }
-    }
+    private data class HttpResult(val code: Int, val body: String, val retryAfterMs: Long)
 
-    /** POST {base}/chat/completions (non-streaming). Returns answer + reasoning. */
-    fun chat(settings: AiSettings, system: String, user: String,
-             call: AiStreamCall? = null): AiReply {
-        val base = normalizeBase(settings.baseUrl)
-        if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
-        if (settings.model.isBlank()) throw IllegalStateException(
-            "Set a model name in Settings (or tap \"Fetch models\" to pick one)."
-        )
-        val payload = JSONObject().apply {
-            put("model", settings.model.trim())
-            put("temperature", settings.temperature.toDouble())
-            put("stream", false)
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", system))
-                put(JSONObject().put("role", "user").put("content", user))
-            })
+    private fun httpError(result: HttpResult) = ProviderHttpException(
+        result.code, errorMessage(result.code, result.body),
+        result.retryAfterMs, result.body)
+
+    /**
+     * Optional request parameters to drop and retry without, when the
+     * provider rejects them with 400/422 — e.g. a model that does not
+     * accept reasoning_effort, or a reasoning model that rejects a
+     * custom temperature. Empty set = do not retry. Only parameters
+     * actually present in [payload] can be stripped, so this never
+     * masks a genuine bad request more than a few retries.
+     */
+    private fun paramStripsFor(code: Int, body: String, payload: JSONObject): Set<String> {
+        if (code != 400 && code != 422) return emptySet()
+        val b = body.lowercase()
+        val strips = mutableSetOf<String>()
+        if ("temperature" in b && payload.has("temperature")) {
+            strips += "temperature"
         }
-        val conn = open("$base/chat/completions", settings, "POST")
-        call?.connection = conn
-        try {
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val (code, body) = readBody(conn)
-            if (code !in 200..299) throw httpError(conn, code, body)
-            val message = JSONObject(body).optJSONArray("choices")
-                ?.optJSONObject(0)?.optJSONObject("message")
-            val content = message?.opt("content") as? String ?: ""
-            val reply = splitReply(content, reasoningOf(message))
-            if (reply.text.isBlank() && reply.reasoning.isBlank()) {
-                throw IllegalStateException(
-                    "The provider replied, but no message content was found. " +
-                    "Is this an OpenAI-compatible chat endpoint?"
-                )
+        if ("store" in b && payload.has("store")) {
+            strips += "store"
+        }
+        val reasoningKey = when {
+            payload.has("reasoning_effort") -> "reasoning_effort"
+            payload.has("reasoning") -> "reasoning"
+            else -> null
+        }
+        if (reasoningKey != null && ("reasoning" in b || "effort" in b)) {
+            strips += reasoningKey
+        }
+        if (strips.isEmpty() && ("unknown parameter" in b ||
+                "unrecognized" in b || "unsupported parameter" in b ||
+                "unexpected parameter" in b || "extra inputs" in b)) {
+            // Provider rejected some parameter without naming it in a
+            // way we matched: drop the most optional one present.
+            when {
+                reasoningKey != null -> strips += reasoningKey
+                payload.has("temperature") -> strips += "temperature"
+                payload.has("store") -> strips += "store"
             }
-            return reply
-        } finally {
-            if (call?.connection === conn) call.connection = null
-            conn.disconnect()
         }
+        return strips
     }
 
     /**
-     * POST {base}/chat/completions with "stream": true and reads the SSE
-     * response token by token. [onDelta] receives each text chunk as it
-     * arrives (called on the IO thread); [onConnected] fires once response
-     * headers are in, [onFirstToken] on the first content chunk.
+     * POSTs JSON built by [build] (given the set of parameters to omit)
+     * and retries on the SAME key when the provider rejects an optional
+     * parameter (see [paramStripsFor]). Runs inside the single-key
+     * attempt, so key rotation only sees the final result.
+     */
+    private fun postJson(
+        settings: AiSettings,
+        url: String,
+        call: AiStreamCall?,
+        build: (strip: Set<String>) -> JSONObject
+    ): HttpResult {
+        var strip: Set<String> = emptySet()
+        var retries = 0
+        while (true) {
+            if (call?.cancelled == true) throw InterruptedException("Cancelled")
+            val payload = build(strip)
+            val conn = open(url, settings, "POST")
+            call?.connection = conn
+            val result = try {
+                conn.doOutput = true
+                conn.setRequestProperty(
+                    "Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use {
+                    it.write(payload.toString().toByteArray(Charsets.UTF_8))
+                }
+                val (code, body) = readBody(conn)
+                HttpResult(code, body, retryAfterMs(conn))
+            } finally {
+                if (call?.connection === conn) call.connection = null
+                try { conn.disconnect() } catch (e: Exception) { /* ignore */ }
+            }
+            if (result.code in 200..299) return result
+            val newStrips = paramStripsFor(result.code, result.body, payload) - strip
+            if (newStrips.isEmpty() || retries >= 3) return result
+            strip = strip + newStrips
+            retries++
+        }
+    }
+
+    // ------------------------------------------------------ Payload build
+
+    private fun chatPayload(
+        settings: AiSettings, system: String, user: String,
+        stream: Boolean, strip: Set<String>
+    ): JSONObject = JSONObject().apply {
+        put("model", settings.model.trim())
+        if ("temperature" !in strip) {
+            put("temperature", settings.temperature.toDouble())
+        }
+        put("stream", stream)
+        effortOf(settings)?.let {
+            if ("reasoning_effort" !in strip) put("reasoning_effort", it)
+        }
+        put("messages", JSONArray().apply {
+            put(JSONObject().put("role", "system").put("content", system))
+            put(JSONObject().put("role", "user").put("content", user))
+        })
+    }
+
+    private fun anthropicPayload(
+        settings: AiSettings, system: String, user: String,
+        stream: Boolean, strip: Set<String>
+    ): JSONObject = JSONObject().apply {
+        put("model", settings.model.trim())
+        put("max_tokens", 8192)
+        if ("temperature" !in strip) {
+            // Anthropic temperature range is 0..1.
+            put("temperature",
+                settings.temperature.toDouble().coerceIn(0.0, 1.0))
+        }
+        if (system.isNotBlank()) put("system", system)
+        if (stream) put("stream", true)
+        put("messages", JSONArray().apply {
+            put(JSONObject().put("role", "user")
+                .put("content", user.ifBlank { " " }))
+        })
+    }
+
+    private fun responsesPayload(
+        settings: AiSettings, system: String, user: String,
+        stream: Boolean, strip: Set<String>
+    ): JSONObject = JSONObject().apply {
+        put("model", settings.model.trim())
+        if (system.isNotBlank()) put("instructions", system)
+        put("input", user)
+        if ("temperature" !in strip) {
+            put("temperature", settings.temperature.toDouble())
+        }
+        put("stream", stream)
+        if ("store" !in strip) put("store", false)
+        if ("reasoning" !in strip) {
+            // summary:"auto" opts in to reasoning summaries so the
+            // thinking UI works; effort only when the user picked one.
+            put("reasoning", JSONObject().apply {
+                effortOf(settings)?.let { put("effort", it) }
+                put("summary", "auto")
+            })
+        }
+    }
+
+    private fun buildPayload(
+        settings: AiSettings, system: String, user: String,
+        stream: Boolean, strip: Set<String>
+    ): JSONObject = when (styleOf(settings)) {
+        "anthropic" -> anthropicPayload(settings, system, user, stream, strip)
+        "responses" -> responsesPayload(settings, system, user, stream, strip)
+        else -> chatPayload(settings, system, user, stream, strip)
+    }
+
+    // ----------------------------------------------------- Reply parsing
+
+    private fun parseChatReply(json: JSONObject): AiReply {
+        val message = json.optJSONArray("choices")
+            ?.optJSONObject(0)?.optJSONObject("message")
+        val content = message?.opt("content") as? String ?: ""
+        return AiReply(content, reasoningOf(message))
+    }
+
+    private fun parseAnthropicReply(json: JSONObject): AiReply {
+        val content = json.opt("content")
+        if (content is String) return AiReply(content, "")
+        val text = StringBuilder()
+        val thinking = StringBuilder()
+        val blocks = content as? JSONArray
+        if (blocks != null) {
+            for (i in 0 until blocks.length()) {
+                val block = blocks.optJSONObject(i) ?: continue
+                when (block.optString("type")) {
+                    "text" -> text.append(block.optString("text"))
+                    "thinking" -> thinking.append(block.optString("thinking"))
+                }
+            }
+        }
+        if (text.isEmpty() && thinking.isEmpty() && json.has("choices")) {
+            return parseChatReply(json)
+        }
+        return AiReply(text.toString(), thinking.toString())
+    }
+
+    private fun parseResponsesReply(json: JSONObject): AiReply {
+        val text = StringBuilder()
+        val reasoning = StringBuilder()
+        (json.opt("output_text") as? String)?.let { text.append(it) }
+        val output = json.optJSONArray("output")
+        if (output != null) {
+            for (i in 0 until output.length()) {
+                val item = output.optJSONObject(i) ?: continue
+                when (item.optString("type")) {
+                    "message" -> {
+                        val parts = item.optJSONArray("content") ?: continue
+                        for (j in 0 until parts.length()) {
+                            val part = parts.optJSONObject(j) ?: continue
+                            when (part.optString("type")) {
+                                "output_text", "text" ->
+                                    if (text.isEmpty() ||
+                                        !text.endsWith(part.optString("text"))) {
+                                        text.append(part.optString("text"))
+                                    }
+                            }
+                        }
+                    }
+                    "reasoning" -> {
+                        val summary = item.optJSONArray("summary")
+                        if (summary != null) {
+                            for (j in 0 until summary.length()) {
+                                reasoning.append(
+                                    summary.optJSONObject(j)
+                                        ?.optString("text") ?: "")
+                            }
+                        }
+                        val parts = item.optJSONArray("content")
+                        if (parts != null) {
+                            for (j in 0 until parts.length()) {
+                                val part = parts.optJSONObject(j) ?: continue
+                                if (part.optString("type") == "reasoning_text") {
+                                    reasoning.append(part.optString("text"))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (text.isEmpty() && reasoning.isEmpty() && json.has("choices")) {
+            return parseChatReply(json)
+        }
+        return AiReply(text.toString(), reasoning.toString())
+    }
+
+    /** Parses a complete reply body for the settings' API style. */
+    private fun parseReplyBody(body: String, style: String): AiReply {
+        val json = JSONObject(body)
+        json.optJSONObject("error")?.optString("message")
+            ?.takeIf { it.isNotBlank() }?.let { message ->
+                // Some providers return 200 with an embedded error.
+                val parsed = when (style) {
+                    "anthropic" -> parseAnthropicReply(json)
+                    "responses" -> parseResponsesReply(json)
+                    else -> parseChatReply(json)
+                }
+                if (parsed.text.isBlank() && parsed.reasoning.isBlank()) {
+                    throw IllegalStateException(message)
+                }
+                return parsed
+            }
+        return when (style) {
+            "anthropic" -> parseAnthropicReply(json)
+            "responses" -> parseResponsesReply(json)
+            else -> parseChatReply(json)
+        }
+    }
+
+    /** GET {base}/models -> list of model ids. Throws with a readable message. */
+    fun fetchModels(settings: AiSettings): List<String> {
+        if (normalizeBase(settings.baseUrl).isEmpty()) {
+            throw IllegalStateException("Set a base URL in Settings first.")
+        }
+        val style = styleOf(settings)
+        val ids = mutableListOf<String>()
+        var url = modelsUrl(settings)
+        var pages = 0
+        while (pages < 10) {
+            val conn = open(url, settings, "GET")
+            val body = try {
+                val (code, text) = readBody(conn)
+                if (code !in 200..299) throw httpError(conn, code, text)
+                text
+            } finally {
+                conn.disconnect()
+            }
+            val json = JSONObject(body)
+            val data = json.optJSONArray("data") ?: JSONArray()
+            for (i in 0 until data.length()) {
+                val id = when (val item = data.opt(i)) {
+                    is String -> item
+                    is JSONObject -> item.optString("id")
+                    else -> ""
+                }
+                if (id.isNotBlank() && id !in ids) ids += id
+            }
+            pages++
+            // Anthropic paginates with has_more / last_id.
+            val lastId = json.optString("last_id")
+            if (style == "anthropic" && json.optBoolean("has_more", false) &&
+                lastId.isNotBlank()) {
+                url = modelsUrl(settings) + "?after_id=" +
+                    java.net.URLEncoder.encode(lastId, "UTF-8")
+            } else break
+        }
+        return ids.sorted()
+    }
+
+    /**
+     * Non-streaming chat for the settings' API style:
+     * chat -> POST {base}/chat/completions,
+     * anthropic -> POST {base}/v1/messages,
+     * responses -> POST {base}/responses.
+     * Returns answer + reasoning.
+     */
+    fun chat(settings: AiSettings, system: String, user: String,
+             call: AiStreamCall? = null): AiReply {
+        requireBaseAndModel(settings)
+        val style = styleOf(settings)
+        val result = postJson(settings, requestUrl(settings), call) { strip ->
+            buildPayload(settings, system, user, stream = false, strip)
+        }
+        if (result.code !in 200..299) throw httpError(result)
+        val parsed = parseReplyBody(result.body, style)
+        val reply = splitReply(parsed.text, parsed.reasoning)
+        if (reply.text.isBlank() && reply.reasoning.isBlank()) {
+            throw IllegalStateException(
+                "The provider replied, but no message content was found. " +
+                "Check the base URL and API style in Settings."
+            )
+        }
+        return reply
+    }
+
+    /** Internal: streaming attempt rejected an optional parameter. */
+    private class ParamRejectedException(
+        val code: Int,
+        val body: String,
+        val retryAfterMs: Long,
+        val strips: Set<String>
+    ) : Exception()
+
+    /**
+     * Streaming chat for the settings' API style (SSE). [onDelta]
+     * receives each text chunk as it arrives (called on the IO
+     * thread); [onConnected] fires once response headers are in,
+     * [onFirstToken] on the first answer chunk, [onReasoning] for
+     * thinking deltas. If the provider rejects an optional parameter
+     * (reasoning effort / temperature) the request retries once per
+     * parameter without it, before anything is emitted.
      *
-     * Returns the complete assistant text. If the provider rejects
-     * streaming or errors before any text arrived, throws
-     * [StreamUnavailableException] so the caller can fall back to [chat].
-     * A 200 response that is plain JSON (provider ignored "stream") is
-     * parsed as a normal reply. Cancelling via [call] disconnects the
-     * socket, which unblocks the read.
+     * Returns the complete reply. If streaming fails before any text
+     * arrived, throws [StreamUnavailableException] so the caller can
+     * fall back to [chat]. A 200 response that is plain JSON
+     * (provider ignored "stream") is parsed as a normal reply.
+     * Cancelling via [call] disconnects the socket.
      */
     fun chatStream(
         settings: AiSettings, system: String, user: String,
@@ -736,21 +1075,38 @@ object AiClient {
         onReasoning: (String) -> Unit = {},
         onDelta: (String) -> Unit
     ): AiReply {
-        val base = normalizeBase(settings.baseUrl)
-        if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
-        if (settings.model.isBlank()) throw IllegalStateException(
-            "Set a model name in Settings (or tap \"Fetch models\" to pick one)."
-        )
-        val payload = JSONObject().apply {
-            put("model", settings.model.trim())
-            put("temperature", settings.temperature.toDouble())
-            put("stream", true)
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", system))
-                put(JSONObject().put("role", "user").put("content", user))
-            })
+        requireBaseAndModel(settings)
+        var strip: Set<String> = emptySet()
+        var retries = 0
+        while (true) {
+            try {
+                return chatStreamAttempt(
+                    settings, system, user, call, strip,
+                    onConnected, onFirstToken, onReasoning, onDelta)
+            } catch (e: ParamRejectedException) {
+                val newStrips = e.strips - strip
+                if (newStrips.isEmpty() || retries >= 3) {
+                    throw StreamUnavailableException(
+                        errorMessage(e.code, e.body), e.code, e.retryAfterMs)
+                }
+                strip = strip + newStrips
+                retries++
+            }
         }
-        val conn = open("$base/chat/completions", settings, "POST")
+    }
+
+    private fun chatStreamAttempt(
+        settings: AiSettings, system: String, user: String,
+        call: AiStreamCall,
+        strip: Set<String>,
+        onConnected: () -> Unit,
+        onFirstToken: () -> Unit,
+        onReasoning: (String) -> Unit,
+        onDelta: (String) -> Unit
+    ): AiReply {
+        val style = styleOf(settings)
+        val payload = buildPayload(settings, system, user, stream = true, strip)
+        val conn = open(requestUrl(settings), settings, "POST")
         call.connection = conn
         val full = StringBuilder()
         val reasoning = StringBuilder()
@@ -770,6 +1126,24 @@ object AiClient {
         fun feedContent(delta: String) {
             splitter.feed(delta, ::emitAnswer, ::emitReasoning)
         }
+        fun emitDelta(delta: SseDelta) {
+            if (delta.error.isNotEmpty()) {
+                if (full.isEmpty()) throw StreamUnavailableException(delta.error)
+                throw IllegalStateException(delta.error)
+            }
+            // "Final" deltas carry the complete text (e.g. Responses
+            // response.completed); only use them when nothing streamed.
+            if (delta.finalReasoning) {
+                if (reasoning.isEmpty()) emitReasoning(delta.reasoning)
+            } else {
+                emitReasoning(delta.reasoning)
+            }
+            if (delta.finalContent) {
+                if (full.isEmpty()) feedContent(delta.content)
+            } else {
+                feedContent(delta.content)
+            }
+        }
         try {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -782,6 +1156,13 @@ object AiClient {
                         BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
                     } ?: ""
                 } catch (e: Exception) { "" }
+                // Optional-parameter rejection: retry without it
+                // (nothing has been emitted yet).
+                val strips = paramStripsFor(code, body, payload)
+                if (strips.isNotEmpty()) {
+                    throw ParamRejectedException(
+                        code, body, retryAfterMs(conn), strips)
+                }
                 // Nothing received yet: safe for the caller to retry
                 // non-streaming or with the next key. Auth/endpoint
                 // problems surface directly (rotation wrapper sees the
@@ -799,19 +1180,15 @@ object AiClient {
                 // Provider ignored streaming and sent one JSON reply.
                 val body = reader.use { it.readText() }
                 if (body.trimStart().startsWith("data:")) {
-                    // Mislabelled SSE; fall through to line parsing below by
-                    // re-reading from the buffered text.
+                    // Mislabelled SSE; parse the buffered lines.
                     for (line in body.lineSequence()) {
-                        val delta = parseSseLine(line) ?: continue
-                        emitReasoning(delta.reasoning)
-                        feedContent(delta.content)
+                        val delta = parseSseLine(line, style) ?: continue
+                        emitDelta(delta)
                     }
                     splitter.finish(::emitAnswer, ::emitReasoning)
                 } else {
-                    val message = JSONObject(body).optJSONArray("choices")
-                        ?.optJSONObject(0)?.optJSONObject("message")
-                    val content = message?.opt("content") as? String ?: ""
-                    val reply = splitReply(content, reasoningOf(message))
+                    val parsed = parseReplyBody(body, style)
+                    val reply = splitReply(parsed.text, parsed.reasoning)
                     if (reply.text.isBlank() && reply.reasoning.isBlank()) {
                         throw StreamUnavailableException(
                             "The provider replied without message content."
@@ -831,9 +1208,8 @@ object AiClient {
                 while (true) {
                     if (call.cancelled) throw InterruptedException("Cancelled")
                     val line = r.readLine() ?: break
-                    val delta = parseSseLine(line) ?: continue
-                    emitReasoning(delta.reasoning)
-                    feedContent(delta.content)
+                    val delta = parseSseLine(line, style) ?: continue
+                    emitDelta(delta)
                 }
             }
             splitter.finish(::emitAnswer, ::emitReasoning)
@@ -845,9 +1221,13 @@ object AiClient {
                 )
             }
             return AiReply(full.toString(), reasoning.toString())
+        } catch (e: ParamRejectedException) {
+            throw e
         } catch (e: StreamUnavailableException) {
             throw e
         } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: InterruptedException) {
             throw e
         } catch (e: Exception) {
             if (call.cancelled) throw InterruptedException("Cancelled")
@@ -864,33 +1244,122 @@ object AiClient {
         }
     }
 
-    private data class SseDelta(val content: String, val reasoning: String)
+    private data class SseDelta(
+        val content: String = "",
+        val reasoning: String = "",
+        val error: String = "",
+        val finalContent: Boolean = false,
+        val finalReasoning: Boolean = false
+    )
 
-    /** One SSE line -> content/reasoning delta, or null for keep-alives. */
-    private fun parseSseLine(line: String): SseDelta? {
+    /** One SSE line -> delta for [style], or null for keep-alives. */
+    private fun parseSseLine(line: String, style: String): SseDelta? {
         val trimmed = line.trim()
         if (!trimmed.startsWith("data:")) return null
         val data = trimmed.removePrefix("data:").trim()
         if (data.isEmpty() || data == "[DONE]") return null
+        val json = try { JSONObject(data) } catch (e: Exception) { return null }
+        // Error events in all three styles.
+        val type = json.optString("type")
+        if (type == "error" || type == "response.failed") {
+            val message = json.optJSONObject("error")?.optString("message")
+                ?.takeIf { it.isNotBlank() }
+                ?: json.optJSONObject("response")
+                    ?.optJSONObject("error")?.optString("message")
+                    ?.takeIf { it.isNotBlank() }
+                ?: json.optString("message").takeIf { it.isNotBlank() }
+                ?: "The provider reported a streaming error."
+            return SseDelta(error = message)
+        }
         return try {
-            val choice = JSONObject(data).optJSONArray("choices")?.optJSONObject(0)
-                ?: return null
-            val delta = choice.optJSONObject("delta")
-            // opt() + type check: optString would turn JSON null into "null".
-            var content = delta?.opt("content") as? String ?: ""
-            var reasoning = reasoningOf(delta)
-            if (content.isEmpty() && reasoning.isEmpty()) {
-                // Some providers send the full message in the final chunk.
-                val message = choice.optJSONObject("message")
-                content = message?.opt("content") as? String ?: ""
-                reasoning = reasoningOf(message)
+            when (style) {
+                "anthropic" -> parseAnthropicSse(json, type)
+                "responses" -> parseResponsesSse(json, type)
+                else -> parseChatSse(json)
             }
-            if (content.isEmpty() && reasoning.isEmpty()) null
-            else SseDelta(content, reasoning)
         } catch (e: Exception) {
             null
         }
     }
+
+    private fun parseChatSse(json: JSONObject): SseDelta? {
+        val choice = json.optJSONArray("choices")?.optJSONObject(0)
+            ?: return null
+        val delta = choice.optJSONObject("delta")
+        // opt() + type check: optString would turn JSON null into "null".
+        var content = delta?.opt("content") as? String ?: ""
+        var reasoning = reasoningOf(delta)
+        var isFinal = false
+        if (content.isEmpty() && reasoning.isEmpty()) {
+            // Some providers send the full message in the final chunk.
+            val message = choice.optJSONObject("message")
+            content = message?.opt("content") as? String ?: ""
+            reasoning = reasoningOf(message)
+            isFinal = true
+        }
+        if (content.isEmpty() && reasoning.isEmpty()) return null
+        return SseDelta(content, reasoning,
+            finalContent = isFinal, finalReasoning = isFinal)
+    }
+
+    private fun parseAnthropicSse(json: JSONObject, type: String): SseDelta? =
+        when (type) {
+            "content_block_delta" -> {
+                val delta = json.optJSONObject("delta")
+                when (delta?.optString("type")) {
+                    "text_delta" -> delta?.optString("text")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { SseDelta(content = it) }
+                    "thinking_delta" -> delta?.optString("thinking")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { SseDelta(reasoning = it) }
+                    else -> null // signature_delta, input_json_delta, ...
+                }
+            }
+            "content_block_start" -> {
+                val block = json.optJSONObject("content_block")
+                when (block?.optString("type")) {
+                    "text" -> block?.optString("text")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { SseDelta(content = it) }
+                    "thinking" -> block?.optString("thinking")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { SseDelta(reasoning = it) }
+                    else -> null
+                }
+            }
+            // message_start / message_delta / message_stop / ping
+            else -> null
+        }
+
+    private fun parseResponsesSse(json: JSONObject, type: String): SseDelta? =
+        when (type) {
+            "response.output_text.delta" ->
+                (json.opt("delta") as? String)?.takeIf { it.isNotEmpty() }
+                    ?.let { SseDelta(content = it) }
+            "response.reasoning_summary_text.delta",
+            "response.reasoning_text.delta" ->
+                (json.opt("delta") as? String)?.takeIf { it.isNotEmpty() }
+                    ?.let { SseDelta(reasoning = it) }
+            "response.output_text.done" ->
+                json.optString("text").takeIf { it.isNotEmpty() }
+                    ?.let { SseDelta(content = it, finalContent = true) }
+            "response.reasoning_summary_text.done",
+            "response.reasoning_text.done" ->
+                json.optString("text").takeIf { it.isNotEmpty() }
+                    ?.let { SseDelta(reasoning = it, finalReasoning = true) }
+            "response.completed", "response.incomplete" -> {
+                val response = json.optJSONObject("response")
+                val parsed = response?.let { parseResponsesReply(it) }
+                    ?: AiReply("", "")
+                if (parsed.text.isEmpty() && parsed.reasoning.isEmpty()) null
+                else SseDelta(
+                    content = parsed.text, reasoning = parsed.reasoning,
+                    finalContent = true, finalReasoning = true)
+            }
+            else -> null
+        }
+
     // ------------------------------------------------------ Key rotation
 
     private fun cooldownFor(code: Int, retryAfterMs: Long, body: String): Pair<Long, Boolean> {
@@ -1049,11 +1518,295 @@ object AiClient {
         return models to used
     }
 
+    // --------------------------------------------------------- Tool rounds
+    //
+    // The caller maintains OpenAI-style messages/tools JSON. For the
+    // anthropic and responses styles the request is converted to that
+    // API's tool format and the reply converted back to an OpenAI-style
+    // assistant message (content / reasoning / tool_calls), so the
+    // MCP loop in the UI works unchanged for every style.
+
+    /** Text of a message content field (string or text-part array). */
+    private fun contentText(message: JSONObject): String =
+        when (val content = message.opt("content")) {
+            is String -> content
+            is JSONArray -> {
+                val sb = StringBuilder()
+                for (i in 0 until content.length()) {
+                    val part = content.optJSONObject(i) ?: continue
+                    if (part.optString("type") in
+                        listOf("text", "output_text", "input_text")) {
+                        sb.append(part.optString("text"))
+                    }
+                }
+                sb.toString()
+            }
+            else -> ""
+        }
+
+    private fun systemText(messages: JSONArray): String {
+        val sb = StringBuilder()
+        for (i in 0 until messages.length()) {
+            val message = messages.optJSONObject(i) ?: continue
+            if (message.optString("role") == "system") {
+                if (sb.isNotEmpty()) sb.append("\n\n")
+                sb.append(contentText(message))
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Appends an Anthropic message, merging consecutive same-role ones. */
+    private fun addAnthropicMessage(
+        messages: JSONArray, role: String, blocks: JSONArray
+    ) {
+        if (blocks.length() == 0) return
+        val last = if (messages.length() > 0)
+            messages.optJSONObject(messages.length() - 1) else null
+        if (last != null && last.optString("role") == role) {
+            val existing = last.optJSONArray("content") ?: JSONArray()
+            for (i in 0 until blocks.length()) existing.put(blocks.opt(i))
+            last.put("content", existing)
+        } else {
+            messages.put(JSONObject().put("role", role).put("content", blocks))
+        }
+    }
+
+    private fun anthropicToolsPayload(
+        settings: AiSettings, messages: JSONArray, tools: JSONArray,
+        strip: Set<String>
+    ): JSONObject {
+        val converted = JSONArray()
+        for (i in 0 until messages.length()) {
+            val message = messages.optJSONObject(i) ?: continue
+            when (message.optString("role")) {
+                "system" -> Unit // sent as top-level "system"
+                "tool" -> addAnthropicMessage(converted, "user",
+                    JSONArray().put(JSONObject().apply {
+                        put("type", "tool_result")
+                        put("tool_use_id", message.optString("tool_call_id"))
+                        put("content", contentText(message).ifBlank { "(no output)" })
+                    }))
+                "assistant" -> {
+                    val blocks = JSONArray()
+                    contentText(message).takeIf { it.isNotBlank() }?.let {
+                        blocks.put(JSONObject().put("type", "text").put("text", it))
+                    }
+                    val toolCalls = message.optJSONArray("tool_calls")
+                    if (toolCalls != null) {
+                        for (j in 0 until toolCalls.length()) {
+                            val tc = toolCalls.optJSONObject(j) ?: continue
+                            val fn = tc.optJSONObject("function") ?: continue
+                            val argsRaw = fn.optString("arguments", "{}")
+                            val input = try {
+                                JSONObject(argsRaw.ifBlank { "{}" })
+                            } catch (e: Exception) {
+                                JSONObject().put("arguments", argsRaw)
+                            }
+                            blocks.put(JSONObject().apply {
+                                put("type", "tool_use")
+                                put("id", tc.optString("id")
+                                    .ifBlank { "tool_$j" })
+                                put("name", fn.optString("name"))
+                                put("input", input)
+                            })
+                        }
+                    }
+                    addAnthropicMessage(converted, "assistant", blocks)
+                }
+                else -> addAnthropicMessage(converted, "user",
+                    JSONArray().put(JSONObject().put("type", "text")
+                        .put("text", contentText(message).ifBlank { " " })))
+            }
+        }
+        return JSONObject().apply {
+            put("model", settings.model.trim())
+            put("max_tokens", 8192)
+            if ("temperature" !in strip) {
+                put("temperature",
+                    settings.temperature.toDouble().coerceIn(0.0, 1.0))
+            }
+            systemText(messages).takeIf { it.isNotBlank() }
+                ?.let { put("system", it) }
+            put("messages", converted)
+            if (tools.length() > 0) {
+                put("tools", JSONArray().apply {
+                    for (i in 0 until tools.length()) {
+                        val tool = tools.optJSONObject(i) ?: continue
+                        val fn = tool.optJSONObject("function")
+                        if (fn != null) {
+                            put(JSONObject().apply {
+                                put("name", fn.optString("name"))
+                                put("description", fn.optString("description"))
+                                put("input_schema",
+                                    fn.optJSONObject("parameters")
+                                        ?: JSONObject().put("type", "object")
+                                            .put("properties", JSONObject()))
+                            })
+                        } else if (tool.has("name")) {
+                            put(tool) // already Anthropic-shaped
+                        }
+                    }
+                })
+                put("tool_choice", JSONObject().put("type", "auto"))
+            }
+        }
+    }
+
+    private fun anthropicToolMessage(json: JSONObject): JSONObject {
+        val text = StringBuilder()
+        val thinking = StringBuilder()
+        val toolCalls = JSONArray()
+        val blocks = json.optJSONArray("content")
+        if (blocks != null) {
+            for (i in 0 until blocks.length()) {
+                val block = blocks.optJSONObject(i) ?: continue
+                when (block.optString("type")) {
+                    "text" -> text.append(block.optString("text"))
+                    "thinking" -> thinking.append(block.optString("thinking"))
+                    "tool_use" -> toolCalls.put(JSONObject().apply {
+                        put("id", block.optString("id"))
+                        put("type", "function")
+                        put("function", JSONObject().apply {
+                            put("name", block.optString("name"))
+                            put("arguments",
+                                (block.optJSONObject("input") ?: JSONObject())
+                                    .toString())
+                        })
+                    })
+                }
+            }
+        }
+        return JSONObject().apply {
+            put("role", "assistant")
+            put("content", text.toString())
+            if (thinking.isNotEmpty()) put("reasoning", thinking.toString())
+            if (toolCalls.length() > 0) put("tool_calls", toolCalls)
+        }
+    }
+
+    private fun responsesToolsPayload(
+        settings: AiSettings, messages: JSONArray, tools: JSONArray,
+        strip: Set<String>
+    ): JSONObject {
+        val input = JSONArray()
+        for (i in 0 until messages.length()) {
+            val message = messages.optJSONObject(i) ?: continue
+            when (message.optString("role")) {
+                "system" -> Unit // sent as "instructions"
+                "tool" -> input.put(JSONObject().apply {
+                    put("type", "function_call_output")
+                    put("call_id", message.optString("tool_call_id"))
+                    put("output", contentText(message))
+                })
+                "assistant" -> {
+                    contentText(message).takeIf { it.isNotBlank() }?.let {
+                        input.put(JSONObject().put("role", "assistant")
+                            .put("content", it))
+                    }
+                    val toolCalls = message.optJSONArray("tool_calls")
+                    if (toolCalls != null) {
+                        for (j in 0 until toolCalls.length()) {
+                            val tc = toolCalls.optJSONObject(j) ?: continue
+                            val fn = tc.optJSONObject("function") ?: continue
+                            input.put(JSONObject().apply {
+                                put("type", "function_call")
+                                put("call_id", tc.optString("id")
+                                    .ifBlank { "tool_$j" })
+                                put("name", fn.optString("name"))
+                                put("arguments",
+                                    fn.optString("arguments", "{}"))
+                            })
+                        }
+                    }
+                }
+                else -> input.put(JSONObject().put("role", "user")
+                    .put("content", contentText(message)))
+            }
+        }
+        return JSONObject().apply {
+            put("model", settings.model.trim())
+            systemText(messages).takeIf { it.isNotBlank() }
+                ?.let { put("instructions", it) }
+            put("input", input)
+            if ("temperature" !in strip) {
+                put("temperature", settings.temperature.toDouble())
+            }
+            put("stream", false)
+            if ("store" !in strip) put("store", false)
+            if ("reasoning" !in strip) {
+                put("reasoning", JSONObject().apply {
+                    effortOf(settings)?.let { put("effort", it) }
+                    put("summary", "auto")
+                })
+            }
+            if (tools.length() > 0) {
+                put("tools", JSONArray().apply {
+                    for (i in 0 until tools.length()) {
+                        val tool = tools.optJSONObject(i) ?: continue
+                        val fn = tool.optJSONObject("function")
+                        if (fn != null) {
+                            put(JSONObject().apply {
+                                put("type", "function")
+                                put("name", fn.optString("name"))
+                                put("description", fn.optString("description"))
+                                put("parameters",
+                                    fn.optJSONObject("parameters")
+                                        ?: JSONObject().put("type", "object")
+                                            .put("properties", JSONObject()))
+                            })
+                        } else if (tool.has("name")) {
+                            put(tool) // already Responses-shaped
+                        }
+                    }
+                })
+                put("tool_choice", "auto")
+            }
+        }
+    }
+
+    private fun responsesToolMessage(json: JSONObject): JSONObject {
+        val parsed = parseResponsesReply(json)
+        val toolCalls = JSONArray()
+        val output = json.optJSONArray("output")
+        if (output != null) {
+            for (i in 0 until output.length()) {
+                val item = output.optJSONObject(i) ?: continue
+                if (item.optString("type") != "function_call") continue
+                val arguments = when (val raw = item.opt("arguments")) {
+                    is String -> raw
+                    is JSONObject -> raw.toString()
+                    else -> "{}"
+                }
+                toolCalls.put(JSONObject().apply {
+                    put("id", item.optString("call_id")
+                        .ifBlank { item.optString("id") })
+                    put("type", "function")
+                    put("function", JSONObject().apply {
+                        put("name", item.optString("name"))
+                        put("arguments", arguments)
+                    })
+                })
+            }
+        }
+        return JSONObject().apply {
+            put("role", "assistant")
+            put("content", parsed.text)
+            if (parsed.reasoning.isNotEmpty()) {
+                put("reasoning", parsed.reasoning)
+            }
+            if (toolCalls.length() > 0) put("tool_calls", toolCalls)
+        }
+    }
+
     /**
-     * One non-streaming chat round with OpenAI-style tools (for MCP).
-     * [messages] and [tools] are raw JSON arrays the caller maintains.
+     * One non-streaming chat round with tools (for MCP). [messages]
+     * and [tools] are raw OpenAI-style JSON arrays the caller
+     * maintains; for anthropic/responses styles they are converted
+     * to that API's tool format and the reply converted back.
      * Returns the assistant message object (content / reasoning /
-     * tool_calls). Key rotation applies like everywhere else.
+     * tool_calls). Key rotation and optional-parameter retry apply
+     * like everywhere else.
      */
     fun chatWithTools(
         settings: AiSettings,
@@ -1063,40 +1816,48 @@ object AiClient {
         onKeyEvent: (String) -> Unit = {},
         onPoolChanged: (List<ApiKeyEntry>) -> Unit = {}
     ): JSONObject {
-        val base = normalizeBase(settings.baseUrl)
-        if (base.isEmpty()) throw IllegalStateException("Set a base URL in Settings first.")
-        if (settings.model.isBlank()) throw IllegalStateException(
-            "Set a model name in Settings (or tap \"Fetch models\" to pick one)."
-        )
+        requireBaseAndModel(settings)
+        val style = styleOf(settings)
         return withKeyRotation(settings, call, onKeyEvent, onPoolChanged) { used ->
-            val payload = JSONObject().apply {
-                put("model", used.model.trim())
-                put("temperature", used.temperature.toDouble())
-                put("stream", false)
-                put("messages", messages)
-                if (tools.length() > 0) {
-                    put("tools", tools)
-                    put("tool_choice", "auto")
+            val result = postJson(used, requestUrl(used), call) { strip ->
+                when (style) {
+                    "anthropic" -> anthropicToolsPayload(used, messages, tools, strip)
+                    "responses" -> responsesToolsPayload(used, messages, tools, strip)
+                    else -> JSONObject().apply {
+                        put("model", used.model.trim())
+                        if ("temperature" !in strip) {
+                            put("temperature", used.temperature.toDouble())
+                        }
+                        put("stream", false)
+                        effortOf(used)?.let {
+                            if ("reasoning_effort" !in strip) {
+                                put("reasoning_effort", it)
+                            }
+                        }
+                        put("messages", messages)
+                        if (tools.length() > 0) {
+                            put("tools", tools)
+                            put("tool_choice", "auto")
+                        }
+                    }
                 }
             }
-            val conn = open("$base/chat/completions", used, "POST")
-            call?.connection = conn
-            try {
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.outputStream.use {
-                    it.write(payload.toString().toByteArray(Charsets.UTF_8))
+            if (result.code !in 200..299) throw httpError(result)
+            val json = JSONObject(result.body)
+            json.optJSONObject("error")?.optString("message")
+                ?.takeIf { it.isNotBlank() }?.let { message ->
+                    val hasContent = json.has("choices") ||
+                        json.has("content") || json.has("output")
+                    if (!hasContent) throw IllegalStateException(message)
                 }
-                val (code, body) = readBody(conn)
-                if (code !in 200..299) throw httpError(conn, code, body)
-                JSONObject(body).optJSONArray("choices")
+            when (style) {
+                "anthropic" -> anthropicToolMessage(json)
+                "responses" -> responsesToolMessage(json)
+                else -> json.optJSONArray("choices")
                     ?.optJSONObject(0)?.optJSONObject("message")
                     ?: throw IllegalStateException(
                         "The provider replied without a message. " +
                             "Is this an OpenAI-compatible chat endpoint?")
-            } finally {
-                if (call?.connection === conn) call.connection = null
-                conn.disconnect()
             }
         }
     }
@@ -1108,7 +1869,6 @@ object AiClient {
     fun splitThinkTags(content: String, fieldReasoning: String): AiReply =
         splitReply(content, fieldReasoning)
 }
-
 
 /** First fenced code block in a markdown reply, or null. */
 fun extractCodeBlock(markdown: String): String? {

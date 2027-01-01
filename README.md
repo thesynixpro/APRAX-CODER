@@ -154,3 +154,29 @@ replace the signing config with your own release keystore.
 ## Contact
 
 Aprax — my@shanto.cyou
+
+## v1.7 — Clozed-style full UI
+
+- Chats home, New session dialog (project folder + name + copy from
+  another session), chat empty state with suggestion rows, Studio chip,
+  and a pill composer with + attach/context and up-arrow send.
+- Grouped Settings with sub-screens: AI models & providers, Skills /
+  commands & MCP, Browser, Appearance, Editor, Permissions &
+  background, Connection & about.
+- **Multi-provider management**: provider cards with per-provider key
+  pools, catalog bottom sheet, custom endpoint dialog (Chat / Responses
+  / Anthropic API styles), fetch models, export/share/import backup
+  (contains keys — keep private).
+- **Auto-switch**: when a limit is reached, remaining keys are tried,
+  then the fallback provider/model order; reasoning effort
+  Auto/Low/Medium/High plus `/effort` in chat.
+- **Slash commands**: built-in `/init`, `/explain`, `/fix`, `/tests`,
+  custom commands with `$ARGUMENTS` / `$1` substitution, and
+  `.aprax/commands/*.md` from the project folder.
+- **MCP presets** (verified public endpoints): Context7 Docs (own API
+  key), DeepWiki, GitMCP, Microsoft Learn, Cloudflare Docs, AWS
+  Knowledge, plus your own remote HTTP servers.
+- File manager media filter chips (Images/Audio/Videos/Documents),
+  "FILES IN <FOLDER>" label and list/grid toggle.
+- Browser fix: address bar always visible, empty state follows the
+  theme (no black void in light mode).

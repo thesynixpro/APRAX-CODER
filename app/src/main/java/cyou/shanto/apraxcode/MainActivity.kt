@@ -62,6 +62,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
@@ -90,6 +91,8 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
@@ -365,24 +368,24 @@ fun buildPalette(appearance: AppearanceSettings, systemDark: Boolean): AppPalett
 private var paletteState by mutableStateOf(buildPalette(AppearanceSettings(), true))
 val Palette: AppPalette get() = paletteState
 
-private val Bg: Color get() = paletteState.bg
-private val Surface1: Color get() = paletteState.surface1
-private val Surface2: Color get() = paletteState.surface2
-private val CardBorder: Color get() = paletteState.border
-private val Teal: Color get() = paletteState.accent
-private val Sky: Color get() = paletteState.accent2
-private val Violet: Color get() = paletteState.accent3
-private val Amber: Color
+internal val Bg: Color get() = paletteState.bg
+internal val Surface1: Color get() = paletteState.surface1
+internal val Surface2: Color get() = paletteState.surface2
+internal val CardBorder: Color get() = paletteState.border
+internal val Teal: Color get() = paletteState.accent
+internal val Sky: Color get() = paletteState.accent2
+internal val Violet: Color get() = paletteState.accent3
+internal val Amber: Color
     get() = if (paletteState.dark) Color(0xFFFBBF24) else Color(0xFFB45309)
-private val RedSoft: Color
+internal val RedSoft: Color
     get() = if (paletteState.dark) Color(0xFFF87171) else Color(0xFFDC2626)
-private val Muted: Color get() = paletteState.muted
-private val TextMain: Color get() = paletteState.text
-private val OnAccent: Color
+internal val Muted: Color get() = paletteState.muted
+internal val TextMain: Color get() = paletteState.text
+internal val OnAccent: Color
     get() = if (paletteState.accent.luminance() > 0.55f) Color(0xFF0F172A)
             else Color.White
 
-private val AccentBrush: Brush
+internal val AccentBrush: Brush
     get() = Brush.linearGradient(
         listOf(paletteState.accent, paletteState.accent2, paletteState.accent3)
     )
@@ -711,6 +714,29 @@ fun AppRoot() {
 
     var screen by remember { mutableStateOf(Screen.Ai) }
     var settings by remember { mutableStateOf(store.load()) }
+    val providerStore = remember { ProviderStore(context) }
+    val commandStore = remember { CommandStore(context) }
+    var providersState by remember {
+        mutableStateOf(providerStore.load(settings))
+    }
+    var customCommands by remember { mutableStateOf(commandStore.load()) }
+    var projectCommands by remember {
+        mutableStateOf<List<CustomCommand>>(emptyList())
+    }
+    // Active provider drives the legacy AiSettings used by the send path.
+    fun syncSettingsFromProviders(state: ProvidersState) {
+        state.active()?.let { active ->
+            settings = active.toAiSettings()
+                .copy(reasoningEffort = state.reasoningEffort)
+            store.save(settings)
+        }
+    }
+    fun updateProviders(state: ProvidersState) {
+        providersState = state
+        providerStore.save(state)
+        syncSettingsFromProviders(state)
+    }
+    LaunchedEffect(Unit) { syncSettingsFromProviders(providersState) }
     var editorSettings by remember { mutableStateOf(store.loadEditorSettings()) }
     var fileSort by remember { mutableStateOf(store.loadFileSort()) }
     var recents by remember { mutableStateOf(RecentStore.load(context)) }
@@ -790,7 +816,29 @@ fun AppRoot() {
         }
     }
 
+    val pickProjectFolder = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                resolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (e: Exception) { /* non-persistable grant */ }
+            store.rootTreeUri = uri.toString()
+            rootUri = uri
+            stack.clear()
+            folderLost = false
+            snack("Project folder set")
+        }
+    }
+
     LaunchedEffect(rootUri) {
+        projectCommands = withContext(Dispatchers.IO) {
+            loadProjectCommands(resolver, rootUri)
+        }
         val root = rootUri ?: return@LaunchedEffect
         try {
             rootName = withContext(Dispatchers.IO) { SafRepo.displayName(resolver, root) }
@@ -1043,11 +1091,37 @@ fun AppRoot() {
                             onSave = { saveTab(it) },
                             settings = settings,
                             onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
-                            onSettingsChanged = { settings = it; store.save(it) },
+                            onSettingsChanged = { updated ->
+                                settings = updated; store.save(updated)
+                                providersState.active()?.let { active ->
+                                    if (active.apiKeys != updated.apiKeys) {
+                                        val next = providersState.copy(
+                                            providers = providersState.providers.map {
+                                                if (it.id == active.id)
+                                                    it.copy(apiKeys = updated.apiKeys)
+                                                else it
+                                            })
+                                        providersState = next
+                                        providerStore.save(next)
+                                    }
+                                }
+                            },
                             mcpServers = mcpServers,
                             onMcpServersChange = {
                                 mcpServers = it; store.saveMcpServers(it)
                             },
+                            providersState = providersState,
+                            onProvidersChange = { updateProviders(it) },
+                            customCommands = customCommands,
+                            projectCommands = projectCommands,
+                            onCommandsChange = {
+                                customCommands = it; commandStore.save(it)
+                            },
+                            rootName = rootName,
+                            onPickProjectFolder = {
+                                pickProjectFolder.launch(null)
+                            },
+                            goEditor = { screen = Screen.Editor },
                             appearance = appearance,
                             onAppearanceChange = { updateAppearance(it) },
                             editorSettings = editorSettings,
@@ -1102,11 +1176,37 @@ fun AppRoot() {
                                 onSave = { saveTab(it) },
                                 settings = settings,
                                 onSettingsSaved = { settings = it; store.save(it); snack("Settings saved") },
-                                onSettingsChanged = { settings = it; store.save(it) },
+                                onSettingsChanged = { updated ->
+                                    settings = updated; store.save(updated)
+                                    providersState.active()?.let { active ->
+                                        if (active.apiKeys != updated.apiKeys) {
+                                            val next = providersState.copy(
+                                                providers = providersState.providers.map {
+                                                    if (it.id == active.id)
+                                                        it.copy(apiKeys = updated.apiKeys)
+                                                    else it
+                                                })
+                                            providersState = next
+                                            providerStore.save(next)
+                                        }
+                                    }
+                                },
                                 mcpServers = mcpServers,
                                 onMcpServersChange = {
                                     mcpServers = it; store.saveMcpServers(it)
                                 },
+                                providersState = providersState,
+                                onProvidersChange = { updateProviders(it) },
+                                customCommands = customCommands,
+                                projectCommands = projectCommands,
+                                onCommandsChange = {
+                                    customCommands = it; commandStore.save(it)
+                                },
+                                rootName = rootName,
+                                onPickProjectFolder = {
+                                    pickProjectFolder.launch(null)
+                                },
+                                goEditor = { screen = Screen.Editor },
                                 appearance = appearance,
                                 onAppearanceChange = { updateAppearance(it) },
                                 editorSettings = editorSettings,
@@ -1151,6 +1251,14 @@ fun ContentPane(
     onSettingsChanged: (AiSettings) -> Unit = {},
     mcpServers: List<McpServer> = emptyList(),
     onMcpServersChange: (List<McpServer>) -> Unit = {},
+    providersState: ProvidersState = ProvidersState(),
+    onProvidersChange: (ProvidersState) -> Unit = {},
+    customCommands: List<CustomCommand> = emptyList(),
+    projectCommands: List<CustomCommand> = emptyList(),
+    onCommandsChange: (List<CustomCommand>) -> Unit = {},
+    rootName: String = "Folder",
+    onPickProjectFolder: () -> Unit = {},
+    goEditor: () -> Unit = {},
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
     editorSettings: EditorSettings = EditorSettings(),
@@ -1184,6 +1292,13 @@ fun ContentPane(
                 showThinking = appearance.showThinking,
                 mcpServers = mcpServers,
                 onSettingsChanged = onSettingsChanged,
+                providersState = providersState,
+                onProvidersChange = onProvidersChange,
+                customCommands = customCommands,
+                projectCommands = projectCommands,
+                rootName = rootName, rootUri = rootUri,
+                onPickProjectFolder = onPickProjectFolder,
+                goEditor = goEditor,
                 goBrowser = goBrowser,
                 goSettings = goSettings, snack = snack
             )
@@ -1191,6 +1306,14 @@ fun ContentPane(
                 settings = settings, onSaved = onSettingsSaved,
                 mcpServers = mcpServers,
                 onMcpServersChange = onMcpServersChange,
+                providersState = providersState,
+                onProvidersChange = onProvidersChange,
+                customCommands = customCommands,
+                projectCommands = projectCommands,
+                onCommandsChange = onCommandsChange,
+                rootName = rootName, rootUri = rootUri,
+                onPickProjectFolder = onPickProjectFolder,
+                goBrowser = goBrowser,
                 onKeyPoolChange = { pool ->
                     onSettingsChanged(settings.copy(
                         apiKeys = pool,
@@ -1245,7 +1368,23 @@ fun FilesPane(
     var showSort by remember { mutableStateOf(false) }
     var showProject by remember { mutableStateOf(false) }
     var zipBusy by remember { mutableStateOf<String?>(null) }
+    var mediaFilter by remember { mutableStateOf("all") }
+    var gridMode by remember { mutableStateOf(false) }
     val sortedEntries = remember(entries, fileSort) { sortEntries(entries, fileSort) }
+    val visibleEntries = remember(sortedEntries, mediaFilter) {
+        if (mediaFilter == "all") sortedEntries else sortedEntries.filter { node ->
+            node.isDirectory || when (mediaFilter) {
+                "images" -> node.mimeType.startsWith("image/") ||
+                    node.extension in setOf("png","jpg","jpeg","gif","webp","svg","bmp")
+                "audio" -> node.mimeType.startsWith("audio/") ||
+                    node.extension in setOf("mp3","wav","ogg","m4a","flac")
+                "videos" -> node.mimeType.startsWith("video/") ||
+                    node.extension in setOf("mp4","mkv","mov","webm")
+                else -> node.mimeType.startsWith("text/") ||
+                    node.extension in setOf("pdf","doc","docx","md","txt","rtf","odt")
+            }
+        }
+    }
 
     val exportZipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -1578,26 +1717,109 @@ fun FilesPane(
             }
         }
 
-        SectionLabel(
-            if (stack.size > 1) "In this folder" else "Project files",
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
-        )
+        // Media filter chips (Clozed-style file manager)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                Triple("all", "All", Icons.Filled.FolderOpen),
+                Triple("images", "Images", Icons.Filled.Image),
+                Triple("audio", "Audio", Icons.Filled.MusicNote),
+                Triple("videos", "Videos", Icons.Filled.Movie),
+                Triple("documents", "Documents", Icons.Filled.Description)
+            ).forEach { (id, label, icon) ->
+                val selected = mediaFilter == id
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(if (selected) Teal.copy(alpha = 0.16f) else Surface1)
+                        .border(1.dp, if (selected) Teal.copy(alpha = 0.55f) else CardBorder,
+                            RoundedCornerShape(50))
+                        .clickable { mediaFilter = id }
+                        .padding(horizontal = 13.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(icon, contentDescription = null,
+                            tint = if (selected) Teal else RedSoft,
+                            modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(label, fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Teal else TextMain)
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SectionLabel(
+                "FILES IN " + (stack.lastOrNull()?.second ?: rootName).uppercase(),
+                modifier = Modifier.weight(1f))
+            IconButton(onClick = { gridMode = !gridMode }) {
+                Icon(
+                    if (gridMode) Icons.Filled.Menu else Icons.Filled.GridView,
+                    contentDescription = if (gridMode) "List view" else "Grid view",
+                    tint = Muted)
+            }
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             if (loading && entries.isEmpty()) {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center), color = Teal
                 )
-            } else if (entries.isEmpty()) {
+            } else if (visibleEntries.isEmpty()) {
                 Column(
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     IconChip(Icons.Filled.FolderOpen, Amber, size = 64)
                     Spacer(Modifier.height(10.dp))
-                    Text("This folder is empty.", color = Muted)
+                    Text(if (mediaFilter == "all") "This folder is empty." else "Nothing matches this filter.", color = Muted)
                     Text("Create a file, or start from a template above.",
                         color = Muted, fontSize = 13.sp, textAlign = TextAlign.Center)
+                }
+            } else if (gridMode) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(visibleEntries.chunked(3)) { rowNodes ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowNodes.forEach { node ->
+                                val (icon, tint) = fileIcon(node)
+                                Column(
+                                    modifier = Modifier.weight(1f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Surface1)
+                                        .border(1.dp, CardBorder, RoundedCornerShape(18.dp))
+                                        .clickable {
+                                            if (node.isDirectory) onNavigate(node)
+                                            else onOpenFile(node)
+                                        }
+                                        .padding(12.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    IconChip(icon, tint, size = 46)
+                                    Text(node.name, fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium, color = TextMain,
+                                        maxLines = 2, textAlign = TextAlign.Center,
+                                        overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        if (node.isDirectory) "Folder"
+                                        else SafRepo.formatSize(node.size),
+                                        fontSize = 11.sp, color = Muted)
+                                }
+                            }
+                            repeat(3 - rowNodes.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
@@ -1605,7 +1827,7 @@ fun FilesPane(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(sortedEntries, key = { it.documentId }) { node ->
+                    items(visibleEntries, key = { it.documentId }) { node ->
                         val (icon, tint) = fileIcon(node)
                         var menu by remember(node.documentId) { mutableStateOf(false) }
                         Row(
@@ -3656,6 +3878,14 @@ fun AiPane(
     activity: AiActivityState, animMs: Int, showThinking: Boolean = true,
     mcpServers: List<McpServer> = emptyList(),
     onSettingsChanged: (AiSettings) -> Unit = {},
+    providersState: ProvidersState = ProvidersState(),
+    onProvidersChange: (ProvidersState) -> Unit = {},
+    customCommands: List<CustomCommand> = emptyList(),
+    projectCommands: List<CustomCommand> = emptyList(),
+    rootName: String = "Folder",
+    rootUri: Uri? = null,
+    onPickProjectFolder: () -> Unit = {},
+    goEditor: () -> Unit = {},
     goBrowser: () -> Unit = {},
     goSettings: () -> Unit, snack: (String) -> Unit
 ) {
@@ -3663,6 +3893,9 @@ fun AiPane(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
+    var sessionName by remember { mutableStateOf("") }
+    var sessionEffort by remember { mutableStateOf<String?>(null) }
+    var showNewSession by remember { mutableStateOf(false) }
     var includeFile by remember { mutableStateOf(true) }
     var applyConfirm by remember { mutableStateOf<String?>(null) }
     var showHistory by remember { mutableStateOf(false) }
@@ -3708,14 +3941,25 @@ fun AiPane(
     }
 
     fun newChatSession() {
+        showNewSession = true
+    }
+
+    fun startNewSession(name: String, copyFrom: ChatSession?) {
         if (chat.isNotEmpty()) {
             ChatStore.archive(context, chat.toList())
             sessions = ChatStore.loadSessions(context)
             chat.clear()
-            activity.visible = false
-            snack("Saved to History \u2014 new session started")
         }
+        if (copyFrom != null) chat.addAll(copyFrom.messages)
+        activity.visible = false
+        sessionName = name.trim()
+        sessionEffort = null
+        showNewSession = false
         showChats = false
+        snack(
+            if (sessionName.isNotBlank())
+                "Session \"$sessionName\" started"
+            else "New session started")
     }
 
     BackHandler(enabled = !showChats && !busy) {
@@ -3756,6 +4000,51 @@ fun AiPane(
     fun send(prompt: String) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty() || busy) return
+        // Slash commands: /effort, built-ins, custom + project commands.
+        var effective = trimmed
+        if (trimmed.startsWith("/")) {
+            val parts = trimmed.removePrefix("/").split(Regex("\\s+"), limit = 2)
+            val cmdName = parts[0].lowercase()
+            val cmdArgs = parts.getOrNull(1)?.trim() ?: ""
+            when (cmdName) {
+                "effort" -> {
+                    val level = cmdArgs.lowercase()
+                    if (level in setOf("auto", "low", "medium", "high")) {
+                        sessionEffort = if (level == "auto") null else level
+                        input = ""
+                        snack("Reasoning effort: $level for this session")
+                    } else {
+                        snack("Usage: /effort low|medium|high|auto")
+                    }
+                    return
+                }
+                "init" -> effective =
+                    "Explore this project and write an AGENTS.md-style " +
+                    "summary: what it does, structure, how to build/run, " +
+                    "key files and conventions. " + cmdArgs
+                "explain" -> effective =
+                    "Explain this code simply, step by step. " + cmdArgs
+                "fix" -> effective =
+                    "Find bugs and improve this code. Return the complete " +
+                    "fixed file in one fenced code block, then briefly " +
+                    "list what you changed. " + cmdArgs
+                "tests" -> effective =
+                    "Write tests for this code. Return complete test " +
+                    "code in one fenced code block and explain how to " +
+                    "run them. " + cmdArgs
+                else -> {
+                    val custom = (customCommands + projectCommands)
+                        .firstOrNull { it.name.lowercase() == cmdName }
+                    if (custom != null) {
+                        effective = expandCommand(custom.template, cmdArgs)
+                    } else {
+                        snack("Unknown command /$cmdName — add it in " +
+                            "Settings > Skills, commands & MCP")
+                        return
+                    }
+                }
+            }
+        }
         showChats = false
         input = ""
         chat.add(ChatMsg("user", trimmed))
@@ -3816,7 +4105,7 @@ fun AiPane(
         val job = scope.launch {
             try {
                 val userContent = buildString {
-                    append(trimmed)
+                    append(effective)
                     if (includeFile && tab != null) {
                         val code = tab.value.text
                         val capped = if (code.length > 30_000)
@@ -3843,11 +4132,22 @@ fun AiPane(
                 // Pool status (cooldowns, last used) is persisted as
                 // rotation happens, without interrupting the request.
                 var liveSettings = settings
+                var liveProviders = providersState
+                var currentProviderId = providersState.activeProviderId
                 fun poolChanged(pool: List<ApiKeyEntry>) {
                     liveSettings = liveSettings.copy(
                         apiKeys = pool,
                         apiKey = pool.firstOrNull()?.key ?: "")
-                    onSettingsChanged(liveSettings)
+                    liveProviders = liveProviders.copy(
+                        providers = liveProviders.providers.map {
+                            if (it.id == currentProviderId)
+                                it.copy(apiKeys = pool) else it
+                        })
+                    onProvidersChange(liveProviders)
+                    if (currentProviderId ==
+                        providersState.activeProviderId) {
+                        onSettingsChanged(liveSettings)
+                    }
                 }
                 fun keyEvent(note: String) { activity.keyNote = note }
                 fun pushThinkingUi() {
@@ -3862,7 +4162,7 @@ fun AiPane(
                     return try {
                     withContext(Dispatchers.IO) {
                         AiClient.chatStreamWithRotation(
-                            usedSettings.copy(apiKeys = liveSettings.apiKeys),
+                            usedSettings,
                             system = system, user = userContent, call = call,
                             onKeyEvent = ::keyEvent,
                             onPoolChanged = ::poolChanged,
@@ -3914,38 +4214,90 @@ fun AiPane(
                     pushThinkingUi()
                     withContext(Dispatchers.IO) {
                         AiClient.chatWithRotation(
-                            usedSettings.copy(apiKeys = liveSettings.apiKeys),
+                            usedSettings,
                             system = system, user = userContent, call = call,
                             onKeyEvent = ::keyEvent,
                             onPoolChanged = ::poolChanged)
                     }
                     }
                 }
-                suspend fun plainAttempt(): AiReply = try {
-                    attempt(settings)
-                } catch (e: Exception) {
-                    val fallback = settings.fallbackModel.trim()
-                    if (call.cancelled || e is CancellationException ||
-                        fallback.isEmpty() || fallback == settings.model.trim()
-                    ) {
-                        throw e
+                suspend fun plainAttempt(): AiReply {
+                    // Auto-switch chain: active provider (all its keys
+                    // rotate inside attempt), then fallback order.
+                    val effort = sessionEffort ?: providersState.reasoningEffort
+                    data class ChainEntry(
+                        val label: String, val providerId: String,
+                        val cfg: AiSettings
+                    )
+                    val chain = mutableListOf<ChainEntry>()
+                    val active = liveProviders.active()
+                    if (active != null) {
+                        chain += ChainEntry(
+                            "${active.name} / ${active.displayModel()}",
+                            active.id,
+                            active.toAiSettings()
+                                .copy(reasoningEffort = effort))
+                    } else {
+                        chain += ChainEntry(
+                            settings.model, "",
+                            settings.copy(reasoningEffort = effort))
                     }
-                    // Primary model failed: retry once with the fallback
-                    // model on the same provider/key.
-                    modelFallbackUsed = true
-                    activity.fallbackNote =
-                        "Model \"${settings.model}\" failed " +
-                            "(${e.message ?: e.javaClass.simpleName}). " +
-                            "Retrying with fallback model \"$fallback\"."
-                    activity.stage = 2
-                    synchronized(sb) { sb.setLength(0) }
-                    synchronized(thinkSb) { thinkSb.setLength(0) }
-                    activity.streamText = ""
-                    activity.thinkingText = ""
-                    activity.thinkingChars = 0
-                    activity.receivedChars = 0
-                    answerStarted = false
-                    attempt(settings.copy(model = fallback))
+                    if (liveProviders.autoSwitch) {
+                        liveProviders.fallbackOrder.forEach { entry ->
+                            liveProviders.providers
+                                .firstOrNull { it.id == entry.providerId }
+                                ?.let { provider ->
+                                    chain += ChainEntry(
+                                        "${provider.name} / ${entry.model}",
+                                        provider.id,
+                                        provider.toAiSettings().copy(
+                                            model = entry.model,
+                                            reasoningEffort = effort))
+                                }
+                        }
+                        // Legacy single fallback model still honoured.
+                        val legacy = settings.fallbackModel.trim()
+                        if (liveProviders.fallbackOrder.isEmpty() &&
+                            legacy.isNotEmpty() &&
+                            legacy != settings.model.trim() && active != null
+                        ) {
+                            chain += ChainEntry(
+                                "${active.name} / $legacy", active.id,
+                                active.toAiSettings().copy(
+                                    model = legacy,
+                                    reasoningEffort = effort))
+                        }
+                    }
+                    var lastError: Exception? = null
+                    for ((index, entry) in chain.withIndex()) {
+                        if (call.cancelled) throw CancellationException()
+                        currentProviderId = entry.providerId
+                        if (index > 0) {
+                            modelFallbackUsed = true
+                            activity.fallbackNote =
+                                "Limit or error on previous provider " +
+                                "(${lastError?.message ?: "failed"}). " +
+                                "Auto-switched to ${entry.label}."
+                            activity.stage = 2
+                            synchronized(sb) { sb.setLength(0) }
+                            synchronized(thinkSb) { thinkSb.setLength(0) }
+                            activity.streamText = ""
+                            activity.thinkingText = ""
+                            activity.thinkingChars = 0
+                            activity.receivedChars = 0
+                            answerStarted = false
+                        }
+                        try {
+                            return attempt(entry.cfg)
+                        } catch (e: Exception) {
+                            if (call.cancelled ||
+                                e is CancellationException) throw e
+                            lastError = e
+                            if (index == chain.lastIndex) throw e
+                        }
+                    }
+                    throw lastError
+                        ?: IllegalStateException("No provider configured")
                 }
 
                 /**
@@ -4038,7 +4390,9 @@ fun AiPane(
                         activity.stage = 2
                         val message = withContext(Dispatchers.IO) {
                             AiClient.chatWithTools(
-                                settings.copy(apiKeys = liveSettings.apiKeys),
+                                settings.copy(apiKeys = liveSettings.apiKeys,
+                                    reasoningEffort = sessionEffort
+                                        ?: providersState.reasoningEffort),
                                 messages, toolsJson, call,
                                 onKeyEvent = ::keyEvent,
                                 onPoolChanged = ::poolChanged)
@@ -4173,7 +4527,7 @@ fun AiPane(
                      else if (usedFallback) " • non-streaming"
                      else " • streamed live") +
                     (if (modelFallbackUsed)
-                        " • fallback model ${settings.fallbackModel.trim()}" else "") +
+                        " • auto-switched provider/model" else "") +
                     if (mcpToolsUsed > 0)
                         " • $mcpToolsUsed MCP tool call(s)" else ""
                 chat.add(ChatMsg(
@@ -4300,11 +4654,11 @@ fun AiPane(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (chat.isEmpty()) "New session"
-                        else "Agent session",
-                        fontFamily = DisplayFont,
-                        fontSize = 26.sp, fontWeight = FontWeight.Medium,
-                        color = Teal, maxLines = 1,
+                        sessionName.ifBlank {
+                            rootName.uppercase()
+                        },
+                        fontSize = 19.sp, fontWeight = FontWeight.Bold,
+                        color = TextMain, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -4338,6 +4692,20 @@ fun AiPane(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Box(
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .background(Teal.copy(alpha = 0.18f))
+                        .clickable { goEditor() }
+                        .padding(horizontal = 13.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Code, contentDescription = null,
+                            tint = Teal, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Studio", fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold, color = Teal)
+                    }
+                }
                 // Model / provider selector chip (opens Settings)
                 Box(
                     modifier = Modifier.clip(RoundedCornerShape(50))
@@ -4457,55 +4825,77 @@ fun AiPane(
             ) {
                 if (showAgentHome) {
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            SectionLabel("Try asking")
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SuggestionCard(
-                                    Icons.Filled.Lightbulb, Sky, "Explain my code",
-                                    if (tab != null) "Walk through ${tab.name} step by step"
-                                    else "Open a file first",
-                                    enabled = tab != null,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    send("Explain this code simply, step by step.")
-                                }
-                                SuggestionCard(
-                                    Icons.Filled.BugReport, Amber, "Fix & improve",
-                                    if (tab != null) "Find bugs and return the fixed file"
-                                    else "Open a file first",
-                                    enabled = tab != null,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    send("Find bugs and improve this code. Return the complete fixed file " +
-                                        "in one fenced code block, then briefly list what you changed.")
-                                }
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(top = 26.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(84.dp)
+                                    .clip(CircleShape)
+                                    .background(AccentBrush),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(40.dp))
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                SuggestionCard(
-                                    Icons.Filled.AutoAwesome, Violet, "Write new code",
-                                    "Describe it and get a complete file",
-                                    modifier = Modifier.weight(1f)
-                                ) { input = "Write code that " }
-                                SuggestionCard(
-                                    Icons.Filled.Comment, Teal, "Add comments",
-                                    if (tab != null) "Document ${tab.name} clearly"
-                                    else "Open a file first",
-                                    enabled = tab != null,
-                                    modifier = Modifier.weight(1f)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "What do you want to build today?",
+                                fontFamily = DisplayFont, fontSize = 27.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextMain,
+                                textAlign = TextAlign.Center)
+                            Text(
+                                "Turn an idea into your next project.",
+                                fontSize = 14.sp, color = Muted,
+                                textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(14.dp))
+                            listOf(
+                                "Explain this project" to
+                                    "Explain this project: structure, " +
+                                    "purpose and key files.",
+                                "Find and fix bugs" to
+                                    "Find bugs in this code and return " +
+                                    "the complete fixed file in one " +
+                                    "fenced code block.",
+                                "Write tests for this code" to
+                                    "/tests",
+                                "/init" to "/init"
+                            ).forEach { (label, prompt) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(Surface1)
+                                        .border(1.dp, CardBorder,
+                                            RoundedCornerShape(18.dp))
+                                        .clickable { send(prompt) }
+                                        .padding(horizontal = 16.dp,
+                                            vertical = 15.dp),
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
                                 ) {
-                                    send("Add clear comments and documentation to this code. Return the " +
-                                        "complete file in one fenced code block.")
+                                    Text(label, fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = TextMain,
+                                        modifier = Modifier.weight(1f))
+                                    Icon(Icons.Filled.ChevronRight,
+                                        contentDescription = null,
+                                        tint = Teal,
+                                        modifier = Modifier.size(20.dp))
                                 }
                             }
                             Text(
-                                "Replies stream in live with every step shown. " +
-                                    "Your code is sent only to your own provider, " +
-                                    "only when you ask.",
+                                "Replies stream in live with every step " +
+                                    "shown. Your code is sent only to " +
+                                    "your own provider, only when you ask.",
                                 color = Muted, fontSize = 12.sp,
                                 textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                            )
+                                modifier = Modifier.padding(
+                                    horizontal = 12.dp, vertical = 6.dp))
                         }
                     }
                 }
@@ -4640,13 +5030,27 @@ fun AiPane(
                 )
             }
             Row(verticalAlignment = Alignment.Bottom) {
+                Box(
+                    modifier = Modifier.size(44.dp).clip(CircleShape)
+                        .background(Surface2)
+                        .border(1.dp, CardBorder, CircleShape)
+                        .clickable(enabled = !busy) {
+                            if (tab != null) includeFile = !includeFile
+                            else importChatLauncher.launch(
+                                arrayOf("text/plain", "text/markdown",
+                                    "application/json", "*/*"))
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Filled.Add,
+                        contentDescription = "Attach context or import",
+                        tint = TextMain, modifier = Modifier.size(22.dp))
+                }
+                Spacer(Modifier.width(6.dp))
                 OutlinedTextField(
                     value = input, onValueChange = { input = it },
                     placeholder = {
-                        Text(
-                            if (tab != null) "Ask about ${tab.name}\u2026"
-                            else "Message your agent\u2026"
-                        )
+                        Text("Type a message...", color = Muted)
                     },
                     modifier = Modifier.weight(1f),
                     maxLines = 5,
@@ -4681,13 +5085,115 @@ fun AiPane(
                             .clickable(enabled = canSend) { send(input) },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send",
+                        Icon(Icons.Filled.ArrowUpward, contentDescription = "Send",
                             tint = if (canSend) Color.White else Muted,
                             modifier = Modifier.size(22.dp))
                     }
                 }
             }
         }
+    }
+
+    if (showNewSession) {
+        var projectName by remember { mutableStateOf("") }
+        var copyFrom by remember { mutableStateOf<ChatSession?>(null) }
+        var showCopyList by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showNewSession = false },
+            containerColor = Surface1,
+            shape = RoundedCornerShape(28.dp),
+            title = {
+                Text("New session", fontFamily = DisplayFont,
+                    fontSize = 26.sp, fontWeight = FontWeight.Medium,
+                    color = Teal)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(50))
+                            .background(Teal.copy(alpha = 0.18f))
+                            .clickable { onPickProjectFolder() }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Choose project folder", color = Teal,
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+                    OutlinedTextField(
+                        value = if (rootUri != null)
+                            "/storage/emulated/0/Projects/$rootName"
+                            else "",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Project folder (optional)") },
+                        placeholder = { Text("No folder chosen") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp))
+                    OutlinedTextField(
+                        value = projectName,
+                        onValueChange = { projectName = it },
+                        label = { Text("Project name") },
+                        placeholder = { Text(rootName) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp))
+                    TextButton(onClick = { showCopyList = !showCopyList }) {
+                        Text(
+                            copyFrom?.let {
+                                "Copying from: ${it.title.take(40)}"
+                            } ?: "Copy from another project (optional)",
+                            color = Teal, fontWeight = FontWeight.Bold)
+                    }
+                    if (showCopyList) {
+                        if (sessions.isEmpty()) {
+                            Text("No saved sessions to copy from.",
+                                fontSize = 12.sp, color = Muted)
+                        }
+                        sessions.take(6).forEach { session ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (copyFrom?.id == session.id)
+                                            Teal.copy(alpha = 0.14f)
+                                        else Surface2)
+                                    .clickable {
+                                        copyFrom = session
+                                        showCopyList = false
+                                    }
+                                    .padding(horizontal = 12.dp,
+                                        vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(session.title, fontSize = 13.sp,
+                                    color = TextMain, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f))
+                                Text(
+                                    formatRelativeTime(session.createdAt),
+                                    fontSize = 11.sp, color = Muted)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    startNewSession(
+                        projectName.ifBlank { rootName }, copyFrom)
+                }) {
+                    Text("Start", color = Teal,
+                        fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewSession = false }) {
+                    Text("Cancel", color = Muted)
+                }
+            }
+        )
     }
 
     if (showHistory) {
@@ -4739,6 +5245,15 @@ fun SettingsPane(
     settings: AiSettings, onSaved: (AiSettings) -> Unit,
     mcpServers: List<McpServer> = emptyList(),
     onMcpServersChange: (List<McpServer>) -> Unit = {},
+    providersState: ProvidersState = ProvidersState(),
+    onProvidersChange: (ProvidersState) -> Unit = {},
+    customCommands: List<CustomCommand> = emptyList(),
+    projectCommands: List<CustomCommand> = emptyList(),
+    onCommandsChange: (List<CustomCommand>) -> Unit = {},
+    rootName: String = "Folder",
+    rootUri: Uri? = null,
+    onPickProjectFolder: () -> Unit = {},
+    goBrowser: () -> Unit = {},
     onKeyPoolChange: (List<ApiKeyEntry>) -> Unit = {},
     appearance: AppearanceSettings,
     onAppearanceChange: (AppearanceSettings) -> Unit,
@@ -4747,6 +5262,8 @@ fun SettingsPane(
     snack: (String) -> Unit, onError: (String) -> Unit
 ) {
     val scope = rememberAppScope()
+    var subPage by remember { mutableStateOf("home") }
+    BackHandler(enabled = subPage != "home") { subPage = "home" }
     var baseUrl by remember(settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var keyPool by remember(settings.apiKeys) {
         mutableStateOf(settings.effectiveKeys())
@@ -4857,14 +5374,125 @@ fun SettingsPane(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Settings", fontSize = 34.sp, fontFamily = DisplayFont,
-                fontWeight = FontWeight.Medium, color = Teal)
-            Text("Appearance, editor and your AI provider — everything " +
-                "stays on this phone.",
-                fontSize = 13.sp, color = Muted)
+        if (subPage == "home") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Settings", fontSize = 38.sp, fontFamily = DisplayFont,
+                    fontWeight = FontWeight.Medium, color = Teal)
+                Text("Everything stays on this phone.",
+                    fontSize = 13.sp, color = Muted)
+            }
+            CreamCard {
+                SettingsNavRow(Icons.Filled.Psychology, Teal,
+                    "AI models & providers",
+                    "API keys, providers, auto-switch, reasoning") {
+                    subPage = "providers"
+                }
+                HorizontalDivider(color = CardBorder)
+                SettingsNavRow(Icons.Filled.Extension, Violet,
+                    "Skills, commands & MCP",
+                    "Reusable skills, slash commands, MCP servers") {
+                    subPage = "skills"
+                }
+                HorizontalDivider(color = CardBorder)
+                SettingsNavRow(Icons.Filled.Public, Sky,
+                    "Browser", "Inbuilt browser next to your code") {
+                    goBrowser()
+                }
+            }
+            CreamCard {
+                SettingsNavRow(Icons.Filled.Palette, Amber,
+                    "Appearance", "Theme, dynamic color") {
+                    subPage = "appearance"
+                }
+                HorizontalDivider(color = CardBorder)
+                SettingsNavRow(Icons.Filled.Code, Sky,
+                    "Editor", "Font size, wrap, line numbers, autosave") {
+                    subPage = "editor"
+                }
+                HorizontalDivider(color = CardBorder)
+                SettingsNavRow(Icons.Filled.Tune, Teal,
+                    "Permissions & background",
+                    "Thinking display, autosave, auto-switch") {
+                    subPage = "permissions"
+                }
+            }
+            CreamCard {
+                SettingsNavRow(Icons.Filled.Link, Violet,
+                    "Connection & about",
+                    "Project folder, storage, version") {
+                    subPage = "connection"
+                }
+            }
         }
-
+        if (subPage == "providers") {
+            SubScreenHeader("AI models & providers") { subPage = "home" }
+            ProvidersScreen(
+                state = providersState, onChange = onProvidersChange,
+                snack = snack, onError = onError)
+        }
+        if (subPage == "skills") {
+            SubScreenHeader("Skills, commands & MCP") { subPage = "home" }
+            SkillsMcpScreen(
+                commands = customCommands,
+                projectCommands = projectCommands,
+                onCommandsChange = onCommandsChange,
+                mcpServers = mcpServers,
+                onMcpServersChange = onMcpServersChange,
+                snack = snack, onError = onError)
+        }
+        if (subPage == "permissions") {
+            SubScreenHeader("Permissions & background") { subPage = "home" }
+            CreamCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Show model thinking",
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Live reasoning panel in chat",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    RustToggle(checked = appearance.showThinking) {
+                        onAppearanceChange(
+                            appearance.copy(showThinking = it))
+                    }
+                }
+                HorizontalDivider(color = CardBorder)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Autosave editor",
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Save dirty files after a short pause",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    RustToggle(checked = editorSettings.autosave) {
+                        onEditorSettingsChange(
+                            editorSettings.copy(autosave = it))
+                    }
+                }
+                HorizontalDivider(color = CardBorder)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-switch providers",
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text("Continue on the next key/provider at limits",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    RustToggle(checked = providersState.autoSwitch) {
+                        onProvidersChange(
+                            providersState.copy(autoSwitch = it))
+                    }
+                }
+                Text(
+                    "Folder access uses Android's picker — the app has " +
+                        "no broad storage permission. AI requests run " +
+                        "only when you send a message.",
+                    fontSize = 12.sp, color = Muted)
+            }
+        }
+        if (subPage == "appearance") {
+            SubScreenHeader("Appearance") { subPage = "home" }
+            SectionBarLabel("THEME")
+        }
+        if (subPage == "appearance") {
         SectionLabel("Appearance")
 
         // Appearance card: mode, preset themes, custom accent
@@ -5126,6 +5754,9 @@ fun SettingsPane(
             }
         }
 
+        }
+        if (subPage == "editor") {
+            SubScreenHeader("Editor") { subPage = "home" }
         SectionLabel("Editor")
 
         // Editor card
@@ -5234,6 +5865,8 @@ fun SettingsPane(
             }
         }
 
+        }
+        if (subPage == "legacy-provider") {
         SectionLabel("Providers & API keys")
         Text(
             "Works with OpenAI, OpenRouter, Groq, Together, DeepSeek, local " +
@@ -5562,7 +6195,7 @@ fun SettingsPane(
             }
         }
 
-        SectionLabel("MCP servers")
+        SectionLabel("MCP servers (legacy)")
         Text(
             "Connect remote MCP (Model Context Protocol) servers over " +
                 "HTTP. Their tools are offered to your model during chat; " +
@@ -5808,6 +6441,29 @@ fun SettingsPane(
             }
         }
 
+        }
+        if (subPage == "connection") {
+            SubScreenHeader("Connection & about") { subPage = "home" }
+            CreamCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Project folder",
+                            fontWeight = FontWeight.Bold, color = TextMain)
+                        Text(
+                            if (rootUri != null)
+                                "/storage/emulated/0/Projects/$rootName"
+                            else "No folder chosen yet",
+                            fontSize = 12.sp, color = Muted)
+                    }
+                    PeachButton("Choose") { onPickProjectFolder() }
+                }
+                HorizontalDivider(color = CardBorder)
+                Text(
+                    "Storage: settings, keys (encrypted), chats and " +
+                        "commands stay in private app storage on this " +
+                        "device. Version 1.7.",
+                    fontSize = 12.sp, color = Muted)
+            }
         SectionLabel("About")
 
         Card(colors = CardDefaults.cardColors(containerColor = Surface1),
@@ -5820,7 +6476,7 @@ fun SettingsPane(
                     IconChip(Icons.Filled.AutoAwesome, Teal, size = 42)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Aprax Code 1.6", fontWeight = FontWeight.Bold,
+                        Text("Aprax Code 1.7", fontWeight = FontWeight.Bold,
                             fontSize = 16.sp)
                         Text("Agent-first coding on your phone. " +
                             "Bring your own provider.",
@@ -5843,6 +6499,7 @@ fun SettingsPane(
             }
         }
         Spacer(Modifier.height(20.dp))
+        }
     }
 
     if (showModels) {
