@@ -28,13 +28,31 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Provides Gradle 8.9 without needing a binary gradle-wrapper.jar
+      # committed to the repository.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/apraxcode-release.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/apraxcode-release.jks" >> "$GITHUB_ENV"
+            echo "Stable signing keystore decoded."
+          else
+            echo "No KEYSTORE_BASE64 secret - falling back to debug signing."
+          fi
+
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
 
       - name: Rename APK
         run: |
@@ -69,7 +87,10 @@ jobs:
             Download **ApraxCode.apk** below and install it on your phone.
             Works on Android 7.0 (API 24) and newer, on 32-bit and 64-bit
             ARM and x86 devices. You may need to allow installation from
-            your browser/files app the first time.
+            your browser/files app the first time. After the first
+            consistently-signed install, future versions update in
+            place from inside the app (Settings -> Connection & about
+            -> Check for updates) without uninstalling.
 
             ### Set up your AI provider
             Open the app -> Settings, then enter your provider base URL
